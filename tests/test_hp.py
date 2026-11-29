@@ -284,6 +284,16 @@ def test_hp_tanpa_buka_browser_bila_diminta(monkeypatch, tmp_path):
         assert run.opened == []
 
 
+def test_serve_meneruskan_batas_perangkat_ke_manajer_dan_bawaannya_longgar(monkeypatch, tmp_path):
+    from sidewalk_sentinel.cameras import DEFAULT_MAX_DEVICES
+    monkeypatch.setattr(tunnel, "find_cloudflared", lambda: "cloudflared-tiruan")
+    monkeypatch.setattr(tunnel, "command", lambda exe, port: printer(BANNER))
+    with Run(monkeypatch, tmp_path, max_devices=5) as app:
+        assert app.cams.max_devices == 5
+    with Run(monkeypatch, tmp_path / "lain") as app:
+        assert app.cams.max_devices == DEFAULT_MAX_DEVICES >= 32
+
+
 def test_hp_tunnel_gagal_tetap_menjalankan_server_dan_menjelaskan(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(tunnel, "find_cloudflared", lambda: "cloudflared-tiruan")
     log = 'ERR failed to request quick Tunnel: dial tcp: no such host\\n'

@@ -36,8 +36,9 @@ from .util import check_roi, new_id, valid_id
 
 log = logging.getLogger("sidewalk")
 
-MAX_CAMERAS = 8
+DEFAULT_MAX_DEVICES = 64                        # pengaman agar pendaftaran tak terbatas tidak memenuhi disk; atur dengan --max-devices
 IDLE_SLOT_AFTER = timedelta(minutes=10)         # perangkat kosong yang lebih tua dari ini boleh digusur saat slot habis
+ABANDONED_AFTER = timedelta(hours=24)           # perangkat kosong dan tidak mengirim selama ini dibersihkan saat ada pendaftar baru
 STATUS = ("perlu_area", "mencari_trotoar", "menunggu", "memuat", "model_galat", "memantau", "jeda", "ditutup")
 DEVICE_KEY = re.compile(r"[0-9a-f]{16,64}")
 MAX_FRAME_PIXELS = 8_000_000                   # sekitar 4K; lebih besar dari ini bukan frame kamera yang wajar
@@ -231,7 +232,7 @@ class Camera:
         if self._thread and self._thread is not threading.current_thread():
             self._thread.join(timeout=2)
 
-    def idle_slot(self) -> bool:
+    def idle_slot(self, older_than: timedelta = IDLE_SLOT_AFTER) -> bool:
         """Perangkat yang jelas ditinggalkan: tidak sedang mengirim, belum punya kejadian, tanpa zona atau pengaturan
         buatan pemilik, tidak ditutup atau dijeda pemilik, dan sudah terdaftar cukup lama. Biasanya sisa tab yang
         dibuka sebentar (alamat tunnel berganti tiap dijalankan, jadi tiap alamat dihitung perangkat baru). Menggusurnya
@@ -243,7 +244,7 @@ class Camera:
         if spec.closed or not spec.enabled or spec.roi is not None or spec.settings or not self.events.empty:
             return False
         try:
-            return now() - datetime.fromisoformat(spec.created) >= IDLE_SLOT_AFTER
+            return now() - datetime.fromisoformat(spec.created) >= older_than
         except ValueError:
             return False
 
@@ -508,7 +509,10 @@ class Camera:
 # ====================================================================== manajer
 class CameraManager:
     def __init__(self, data_root: str | Path, retention_days: int = 30, max_events: int = 5000,
-                 detector=None, sidewalk: SidewalkSegmenter | None = None):
+                 detector=None, sidewalk: SidewalkSegmenter | None = None, max_devices: int = DEFAULT_MAX_DEVICES):
+        if max_devices < 1:
+            raise ValueError("max_devices harus minimal 1")
+        self.max_devices = max_devices
         self.detector = detector if detector is not None else VehicleDetector()
         self.sidewalk = sidewalk
         self.root = Path(data_root) / "devices"
@@ -614,29 +618,39 @@ class CameraManager:
             for cam in self._cams.values():
                 if cam.spec.device == key:
                     return cam, False
-            freed = None
-            if len(self._cams) >= MAX_CAMERAS:
+            freed = [c for c in self._cams.values() if c.idle_slot(ABANDONED_AFTER)]       # sisa sesi lama: tidak berisi apa pun
+            for c in freed:
+                del self._cams[c.spec.id]
+            full = None
+            if len(self._cams) >= self.max_devices:
                 idle = sorted((c for c in self._cams.values() if c.idle_slot()), key=lambda c: c.spec.created)
-                if not idle:
-                    raise ValueError(f"Batas {MAX_CAMERAS} perangkat tercapai dan semuanya masih terpakai. Di laptop yang "
-                                     "menjalankan server, buka Setelan lalu hapus perangkat yang tidak dipakai, kemudian coba lagi.")
-                freed = self._cams.pop(idle[0].spec.id)       # slot terlama yang kosong dipakai ulang
-            try:
-                base = _clean_name(name)
-            except ValueError:
-                base = "Perangkat"
-            taken = {c.spec.name for c in self._cams.values()}
-            final, n = base, 1
-            while final in taken:                          # nama kembar menyulitkan membaca laporan
-                n += 1
-                final = f"{base[:36]} {n}"
-            spec = CameraSpec(id=new_id(), device=key, name=final, created=now().isoformat(timespec="seconds"))
-            cam = Camera(spec, self.root, self.detector, self.sidewalk)
-            self._cams[spec.id] = cam
-            self._save()
-        if freed is not None:
-            freed.stop()
-            shutil.rmtree(freed.dir, ignore_errors=True)
+                if idle:
+                    freed.append(self._cams.pop(idle[0].spec.id))       # slot terlama yang kosong dipakai ulang
+                else:
+                    full = ValueError(f"Batas {self.max_devices} perangkat tercapai dan semuanya masih terpakai. Di laptop yang "
+                                      "menjalankan server, buka Setelan lalu hapus perangkat yang tidak dipakai, atau jalankan "
+                                      "ulang dengan --max-devices yang lebih besar.")
+            cam = None
+            if full is None:
+                try:
+                    base = _clean_name(name)
+                except ValueError:
+                    base = "Perangkat"
+                taken = {c.spec.name for c in self._cams.values()}
+                final, n = base, 1
+                while final in taken:                          # nama kembar menyulitkan membaca laporan
+                    n += 1
+                    final = f"{base[:36]} {n}"
+                spec = CameraSpec(id=new_id(), device=key, name=final, created=now().isoformat(timespec="seconds"))
+                cam = Camera(spec, self.root, self.detector, self.sidewalk)
+                self._cams[spec.id] = cam
+            if cam is not None or freed:
+                self._save()                                       # juga bila hanya membersihkan, lalu menolak
+        for gone in freed:
+            gone.stop()
+            shutil.rmtree(gone.dir, ignore_errors=True)
+        if full is not None:
+            raise full
         cam.start()
         return cam, True
 

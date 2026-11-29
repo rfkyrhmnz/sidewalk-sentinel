@@ -409,7 +409,7 @@ export function viewSetelan({ view, device: D, info }) {
         li.innerHTML = `<span class="stack"><b></b><span class="faint small"></span></span><button type="button" class="btn danger">${ICON.trash}<span>Hapus</span></button>`;
         li.querySelector('b').textContent = o.name;
         const meta = li.querySelector('.small');
-        meta.textContent = `${ipLabel(o.ip)} · ${o.counts_today.parkir + o.counts_today.naik_trotoar} kejadian hari ini${o.closed ? ' · Kamera ditutup' : ''}`;
+        meta.textContent = `${ipLabel(o.ip)} · ${o.counts_today.parkir + o.counts_today.naik_trotoar} kejadian hari ini${o.closed ? ' · Kamera ditutup' : o.status === 'menunggu' ? ' · Tidak mengirim' : ''}`;
         if (o.ip_since) meta.title = `IP ini tercatat sejak ${new Date(o.ip_since).toLocaleString('id-ID')}`;
         armed(li.querySelector('button'), async () => { await del(`/api/cams/${o.id}`); li.remove(); toast('Perangkat dihapus'); });
         ul.append(li);

@@ -5,16 +5,18 @@ import json
 import threading
 import time
 from datetime import timedelta
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 from support import ColorDetector, Client, FakeSegmenter, Phone, Street, jpeg, new_key
 
-from sidewalk_sentinel.cameras import (MAX_CAMERAS, CameraManager, CameraSpec, apply_changes, jpeg_size)
+from sidewalk_sentinel.cameras import (DEFAULT_MAX_DEVICES, CameraManager, CameraSpec, apply_changes, jpeg_size)
 from sidewalk_sentinel.server import make_server
 from sidewalk_sentinel.store import now
 
+BATAS = 8                                      # batas kecil untuk tes; bawaan sebenarnya jauh lebih besar
 ROI = [[0.0, 0.64], [1.0, 0.64], [1.0, 0.99], [0.0, 0.99]]
 
 
@@ -94,8 +96,17 @@ def test_nama_kembar_diberi_nomor_dan_nama_kosong_diganti_bawaan(mgr):
         mgr.update(b.spec.id, {"name": "Ponsel"})
 
 
+def test_batas_bawaan_longgar_dan_dapat_diatur_dan_harus_masuk_akal(tmp_path):
+    assert DEFAULT_MAX_DEVICES >= 32, "batas bawaan tidak boleh lagi menghalangi pemakaian wajar banyak HP"
+    assert CameraManager(tmp_path, detector=ColorDetector()).max_devices == DEFAULT_MAX_DEVICES
+    assert CameraManager(tmp_path, detector=ColorDetector(), max_devices=3).max_devices == 3
+    with pytest.raises(ValueError, match="minimal 1"):
+        CameraManager(tmp_path, detector=ColorDetector(), max_devices=0)
+
+
 def test_batas_jumlah_perangkat(mgr):
-    for i in range(MAX_CAMERAS):
+    mgr.max_devices = BATAS
+    for i in range(BATAS):
         mgr.register(new_key(), f"P{i}")
     with pytest.raises(ValueError, match="(?i)batas"):
         mgr.register(new_key(), "kelebihan")
@@ -105,7 +116,8 @@ def test_batas_jumlah_perangkat(mgr):
 
 def _isi_penuh(mgr, umur=timedelta(hours=1)):
     """Semua slot terisi perangkat yang didaftarkan `umur` yang lalu; mengembalikan daftar kamera menurut urutan daftar."""
-    cams = [mgr.register(new_key(), f"P{i}")[0] for i in range(MAX_CAMERAS)]
+    mgr.max_devices = BATAS
+    cams = [mgr.register(new_key(), f"P{i}")[0] for i in range(BATAS)]
     for i, cam in enumerate(cams):
         cam.spec.created = (now() - umur + timedelta(seconds=i)).isoformat(timespec="seconds")
     return cams
@@ -116,7 +128,7 @@ def test_slot_penuh_dipakai_ulang_oleh_perangkat_kosong_tertua_beserta_foldernya
     tertua = cams[0]
     assert tertua.dir.exists()
     baru, dibuat = mgr.register(new_key(), "Ponsel baru")
-    assert dibuat and len(mgr.list()) == MAX_CAMERAS
+    assert dibuat and len(mgr.list()) == BATAS
     ids = {c.spec.id for c in mgr.list()}
     assert baru.spec.id in ids and tertua.spec.id not in ids, "yang tergusur harus yang paling lama kosong"
     assert all(c.spec.id in ids for c in cams[1:])
@@ -129,7 +141,7 @@ def test_slot_hanya_digusur_satu_per_pendaftaran_dan_perangkat_lama_tetap_dikena
     mgr.register(new_key(), "A")
     mgr.register(new_key(), "B")
     ids = {c.spec.id for c in mgr.list()}
-    assert len(ids) == MAX_CAMERAS and cams[0].spec.id not in ids and cams[1].spec.id not in ids and cams[2].spec.id in ids
+    assert len(ids) == BATAS and cams[0].spec.id not in ids and cams[1].spec.id not in ids and cams[2].spec.id in ids
     assert mgr.register(cams[5].spec.device, "")[1] is False, "perangkat yang sudah terdaftar tidak menggusur siapa pun"
 
 
@@ -164,7 +176,7 @@ def test_slot_tidak_digusur_dari_perangkat_yang_masih_terpakai(mgr, beri):
     cams = _isi_penuh(mgr)
     for cam in cams:
         beri(mgr, cam)
-    with pytest.raises(ValueError, match="(?i)batas.*semuanya masih terpakai"):
+    with pytest.raises(ValueError, match="(?i)batas 8.*semuanya masih terpakai.*--max-devices"):
         mgr.register(new_key(), "kelebihan")
     assert {c.spec.id for c in mgr.list()} == {c.spec.id for c in cams} and all(c.dir.exists() for c in cams)
 
@@ -173,7 +185,7 @@ def test_slot_tidak_digusur_dari_perangkat_yang_baru_terdaftar(mgr):
     cams = _isi_penuh(mgr, umur=timedelta(minutes=2))
     with pytest.raises(ValueError, match="(?i)batas"):
         mgr.register(new_key(), "kelebihan")
-    assert len(mgr.list()) == MAX_CAMERAS and all(c.dir.exists() for c in cams)
+    assert len(mgr.list()) == BATAS and all(c.dir.exists() for c in cams)
 
 
 def test_slot_hanya_menggusur_yang_kosong_dan_membiarkan_yang_berisi(mgr):
@@ -183,6 +195,61 @@ def test_slot_hanya_menggusur_yang_kosong_dan_membiarkan_yang_berisi(mgr):
     mgr.register(new_key(), "Ponsel baru")
     ids = {c.spec.id for c in mgr.list()}
     assert cams[7].spec.id not in ids and all(c.spec.id in ids for c in cams[:7]), "hanya satu-satunya yang kosong yang tergusur"
+
+
+def _tua(cam, umur):
+    cam.spec.created = (now() - umur).isoformat(timespec="seconds")
+
+
+def test_sisa_sesi_lama_yang_kosong_dibersihkan_saat_ada_pendaftar_baru_tanpa_menyentuh_yang_berisi(mgr):
+    kosong = [mgr.register(new_key(), f"Sisa{i}")[0] for i in range(3)]
+    berisi = mgr.register(new_key(), "Berisi")[0]
+    bergambar = mgr.register(new_key(), "Bergambar")[0]
+    muda = mgr.register(new_key(), "Muda")[0]
+    for c in (*kosong, berisi, bergambar):
+        _tua(c, timedelta(hours=30))
+    _tua(muda, timedelta(hours=23))
+    _beri_kejadian(mgr, berisi)
+    _beri_zona(mgr, bergambar)
+    sebelum = {c.spec.id for c in mgr.list()}
+    baru, dibuat = mgr.register(new_key(), "Baru")
+    ids = {c.spec.id for c in mgr.list()}
+    assert dibuat and ids == (sebelum - {c.spec.id for c in kosong}) | {baru.spec.id}, "hanya tiga yang kosong dan tua yang hilang"
+    assert all(c.removed and not c.dir.exists() for c in kosong)
+    assert berisi.dir.exists() and bergambar.dir.exists() and muda.dir.exists()
+    assert {d["id"] for d in json.loads(mgr.file.read_text())} == ids, "daftar di disk ikut dibersihkan"
+
+
+def test_perangkat_tua_yang_mendaftar_ulang_dengan_kuncinya_sendiri_tidak_dibersihkan(mgr):
+    cam, lain = mgr.register(new_key(), "Lama")[0], mgr.register(new_key(), "Lain")[0]
+    _tua(cam, timedelta(hours=48))
+    _tua(lain, timedelta(hours=48))
+    got, dibuat = mgr.register(cam.spec.device, "")
+    assert got is cam and dibuat is False and not cam.removed and cam.dir.exists(), "pemilik yang kembali tetap memakai kameranya"
+    assert lain.spec.id in {c.spec.id for c in mgr.list()}, "mendaftar ulang bukan pendaftar baru: tidak ada pembersihan"
+
+
+def test_pembersihan_tetap_berjalan_dan_tersimpan_bila_pendaftar_baru_akhirnya_ditolak(mgr):
+    sisa = mgr.register(new_key(), "Sisa")[0]
+    a, b = mgr.register(new_key(), "A")[0], mgr.register(new_key(), "B")[0]
+    mgr.max_devices = 2
+    for c in (sisa, a, b):
+        _tua(c, timedelta(hours=30))
+    _beri_kejadian(mgr, a)
+    _beri_kejadian(mgr, b)
+    assert len(mgr.list()) == 3
+    with pytest.raises(ValueError, match="(?i)batas 2"):
+        mgr.register(new_key(), "Kelebihan")
+    assert {c.spec.id for c in mgr.list()} == {a.spec.id, b.spec.id}, "sisa dibersihkan walau pendaftar baru ditolak"
+    assert sisa.removed and not sisa.dir.exists()
+    assert {d["id"] for d in json.loads(mgr.file.read_text())} == {a.spec.id, b.spec.id}
+
+
+def test_banyak_perangkat_aktif_tidak_pernah_ditolak_di_bawah_batas_bawaan(mgr):
+    cams = [mgr.register(new_key(), f"Aktif{i}")[0] for i in range(DEFAULT_MAX_DEVICES)]
+    assert len(mgr.list()) == DEFAULT_MAX_DEVICES and all(c.dir.exists() for c in cams)
+    with pytest.raises(ValueError, match="(?i)batas 64"):
+        mgr.register(new_key(), "ke-65")
 
 
 def test_perangkat_dan_kejadian_dipulihkan_setelah_restart(tmp_path):
@@ -279,6 +346,35 @@ def test_frame_menolak_masukan_buruk(srv):
     assert st == 400 and "terlalu besar" in err["error"], err
     assert c.req("POST", f"/api/cams/{'e' * 12}/frame", jpeg(np.zeros((90, 160, 3), np.uint8)), jpg_h)[0] == 404
     assert c.req("POST", url, jpeg(np.zeros((90, 160, 3), np.uint8)), jpg_h)[0] == 200
+
+
+def test_batas_perangkat_dari_pengaturan_server_terlihat_di_api_dan_ditolak_dengan_saran(tmp_path):
+    server, app = make_server("127.0.0.1", 0, tmp_path / "data", detector=ColorDetector(), sidewalk=FakeSegmenter(), max_devices=3)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        c = Client(app.port)
+        for i in range(3):
+            assert c.req("POST", "/api/device", {"key": new_key(), "name": f"P{i}"})[0] == 201
+        assert c.req("GET", "/api/cams")[1]["max"] == 3
+        st, err = c.req("POST", "/api/device", {"key": new_key(), "name": "ke-4"})
+        assert st == 400 and "Batas 3 perangkat" in err["error"] and "--max-devices" in err["error"] and "Setelan" in err["error"]
+        assert len(c.req("GET", "/api/cams")[1]["cams"]) == 3
+    finally:
+        app.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_baris_perintah_max_devices_bawaan_64_dan_menolak_nilai_nol(monkeypatch, capsys):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("main_app", Path(__file__).resolve().parent.parent / "main.py")
+    main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main)
+    assert main.build_parser().parse_args([]).max_devices == DEFAULT_MAX_DEVICES == 64
+    assert main.build_parser().parse_args(["--max-devices", "200"]).max_devices == 200
+    with pytest.raises(SystemExit):
+        main.main(["--max-devices", "0", "--no-open"])
+    assert "minimal 1" in capsys.readouterr().err
 
 
 def test_tanpa_model_trotoar_perangkat_meminta_area_lalu_langsung_memantau_setelah_area_diset(tmp_path):
