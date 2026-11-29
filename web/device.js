@@ -4,6 +4,7 @@
 // halaman), jadi pindah ke Laporan atau Kejadian tidak mematikan kamera.
 import { ApiError, getJSON, postBlob, postJSON, timeouts } from './api.js';
 import { keep } from './core.js';
+import { identity } from './model.js';
 
 export const cameraSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && window.isSecureContext;
 const isMobile = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent || '');
@@ -22,17 +23,6 @@ export function deviceKey() {
   let k = keep.get('ss_device');
   if (!/^[0-9a-f]{16,64}$/.test(k || '')) { k = randomKey(); keep.set('ss_device', k); }
   return k;
-}
-
-export function guessName() {
-  const ua = navigator.userAgent || '';
-  if (/iPhone/.test(ua)) return 'iPhone';
-  if (/iPad/.test(ua)) return 'iPad';
-  if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Ponsel Android' : 'Tablet Android';
-  if (/Windows/.test(ua)) return 'Laptop Windows';
-  if (/Macintosh|Mac OS X/.test(ua)) return 'Mac';
-  if (/Linux|X11/.test(ua)) return 'Laptop Linux';
-  return 'Perangkat';
 }
 
 export function cameraMessage(e) {
@@ -176,7 +166,7 @@ export class Device {
   async _syncClosed() {
     while (this.phase === 'closed') {
       try {
-        let cam = await postJSON('/api/device', { key: this.key, name: guessName() });
+        let cam = await postJSON('/api/device', { key: this.key, ...(await identity()) });
         if (!cam.closed) cam = await postJSON(`/api/cams/${cam.id}`, { closed: true });
         if (this.phase === 'closed') { this.cam = cam; this._emit(); }
         return;
@@ -188,7 +178,7 @@ export class Device {
     const stream = this.stream;
     while (this.stream === stream && stream) {
       try {
-        let cam = await postJSON('/api/device', { key: this.key, name: guessName() });
+        let cam = await postJSON('/api/device', { key: this.key, ...(await identity()) });
         if (cam.closed) {
           if (!reopen) { this._shut(); return; }           // server menandai tertutup (mis. dari pusat): yang lebih ketat menang
           cam = await postJSON(`/api/cams/${cam.id}`, { closed: false });

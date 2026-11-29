@@ -59,6 +59,14 @@ alamatnya yang ikut. Selama alamatnya lengkap, browser mana pun yang membukanya 
 di bilah alamat dan riwayat HP: jangan bagikan tangkapan layarnya, dan jangan menyalin alamat itu ke tempat lain.
 Setiap browser yang dipakai terdaftar sebagai perangkat sendiri, jadi pindah browser menambah satu perangkat di Setelan
 (hapus yang lama di sana). Alamat tunnel berganti tiap `--hp` dijalankan, dan tiap alamat dihitung sebagai browser baru.
+Nama perangkat terisi otomatis saat pertama mendaftar, dari yang bisa dibaca peramban. Chrome di Android menyebut
+modelnya (misalnya "Samsung SM-A546E"). Safari di iPhone tidak pernah menyebut model, jadi namanya "iPhone" dan kolom
+keterangan memuat daftar KEMUNGKINAN dari ukuran layar (390×844 bisa iPhone 12, 12 Pro, 13, 13 Pro, 14, atau 16e). Ketik
+nama sendiri di Setelan (misalnya "iPhone 12 Pro"), dan nama itu tidak ditimpa tebakan lagi. Keterangan juga memuat peramban
+dan ukuran layar, jadi dua browser di HP yang sama (yang terdaftar sebagai dua perangkat) mudah dibedakan. Pusat mencatat
+IP tiap perangkat beserta lima IP sebelumnya; hanya tampil di Setelan pusat dan halaman `/hp`, tidak pernah ke perangkat.
+Lewat tunnel yang tercatat adalah IP publik yang dilihat Cloudflare (HP di Wi-Fi yang sama berbagi satu IP), bukan
+192.168.x.x; alamat jaringan lokal hanya terbaca dengan `--lan`.
 Jumlah perangkat tidak lagi dibatasi sampai 8: bawaannya 64 dan bisa diubah dengan `--max-devices N` (itu hanya pengaman
 agar pendaftaran tak terbatas tidak memenuhi disk). Perangkat sisa sesi lama dibersihkan otomatis setiap ada perangkat
 baru yang mendaftar: yang tidak sedang mengirim, belum punya kejadian, tanpa zona atau pengaturan buatan pemilik, tidak
@@ -308,7 +316,8 @@ dan detektor diganti tiruan (`tests/support.py`).
   `--max-devices`.
 - `test_access.py` dan `test_isolation.py`: aturan peran (sambungan lokal sungguhan, header proxy, Host, DNS rebinding,
   IP penanda) dan pemisahan data di setiap jalur API: perangkat A tidak bisa membaca, mengubah, atau menghapus milik B,
-  tamu tanpa perangkat tidak melihat apa pun, pusat melihat semuanya, dan IP tidak pernah sampai ke perangkat.
+  tamu tanpa perangkat tidak melihat apa pun, pusat melihat semuanya, dan IP tidak pernah sampai ke perangkat; juga
+  riwayat IP (satu per IP, dibatasi lima, berkas yang diedit tangan disaring) dan keterangan perangkat.
 - `test_qr.py`: pembuat QR dibaca dekoder QR OpenCV, dan semua panjang teks dibaca balik oleh pembaca mandiri yang
   memeriksa syndrome Reed-Solomon tiap blok.
 - `test_hp.py`: tunnel dengan `cloudflared` tiruan (alamat dari log, gagal, putus, batas waktu), `--hp` dari ujung ke
@@ -320,6 +329,9 @@ dan detektor diganti tiruan (`tests/support.py`).
   aneh), keamanan masukan, sertifikat HTTPS, dan cookie `Secure`.
 - `test_laporan.py`: agregasi laporan dengan data buatan (batas tengah malam, zona waktu, jam puncak, lama yang belum
   terukur, keadaan kosong).
+- `test_ui_nama.py`: nama dan keterangan otomatis (iPhone, iPad, Android dengan dan tanpa Client Hints, desktop, nilai
+  berbahaya), pendaftaran dari Chrome yang menyamar sebagai iPhone, nama buatan pemilik yang bertahan, serta tampilan nama,
+  IP, dan riwayat IP di Setelan dan `/hp` sebagai teks.
 - `test_ui_pantau.py`: antarmuka di Chrome lewat Playwright dengan kamera tiruan (kanvas yang menggambar jalan dan
   kendaraan): kamera menyala sendiri, zona ditemukan tanpa menandai apa pun, zona manual dan kembali ke otomatis, status
   mencari trotoar, alur sampai parkir terdeteksi dan lamanya masuk
