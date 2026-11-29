@@ -344,7 +344,8 @@ class Handler(BaseHTTPRequestHandler):
             c = app.connect_info()
             if c["state"] == "off":
                 return self._json({"state": "off", "mode": None, "url": None, "svg": None, "message": "", "devices": []})
-            devices = [{"name": cam.spec.name, "status": cam.status} for cam in app.cams.list() if cam.status != "menunggu"]
+            devices = [{"name": cam.spec.name, "status": cam.status, "ip": cam.spec.ip, "detail": cam.spec.detail}
+                       for cam in app.cams.list() if cam.status != "menunggu"]
             return self._json({**c, "devices": devices})
 
         if path == "/api/detector/retry":
@@ -358,10 +359,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(405, "metode tidak diizinkan")
             body = self._read_json()
             try:
-                cam, created = app.cams.register(body.get("key"), body.get("name", ""))
+                cam, created = app.cams.register(body.get("key"), body.get("name", ""), body.get("detail", ""))
             except ValueError as e:
                 return self._error(400, str(e))
             app.cams.note_ip(cam, self._client_ip())
+            app.cams.note_detail(cam, body.get("detail", ""))
             return self._json(cam.info(admin=center), 201 if created else 200,
                               {"Set-Cookie": self._device_cookie(body["key"])})
 

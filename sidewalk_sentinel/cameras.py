@@ -39,6 +39,8 @@ log = logging.getLogger("sidewalk")
 DEFAULT_MAX_DEVICES = 64                        # pengaman agar pendaftaran tak terbatas tidak memenuhi disk; atur dengan --max-devices
 IDLE_SLOT_AFTER = timedelta(minutes=10)         # perangkat kosong yang lebih tua dari ini boleh digusur saat slot habis
 ABANDONED_AFTER = timedelta(hours=24)           # perangkat kosong dan tidak mengirim selama ini dibersihkan saat ada pendaftar baru
+MAX_IP_HISTORY = 5                              # IP lama yang diingat per perangkat (terbaru dulu)
+MAX_DETAIL = 120                                # panjang keterangan perangkat dari peramban
 STATUS = ("perlu_area", "mencari_trotoar", "menunggu", "memuat", "model_galat", "memantau", "jeda", "ditutup")
 DEVICE_KEY = re.compile(r"[0-9a-f]{16,64}")
 MAX_FRAME_PIXELS = 8_000_000                   # sekitar 4K; lebih besar dari ini bukan frame kamera yang wajar
@@ -138,6 +140,8 @@ class CameraSpec:
     created: str = ""
     ip: str = ""                      # IP terakhir yang terlihat: penanda untuk pusat, BUKAN kunci akses
     ip_since: str = ""                # sejak kapan IP itu dipakai (ISO)
+    ip_history: list = field(default_factory=list)   # IP sebelumnya, terbaru dulu: {"ip", "since", "until"}
+    detail: str = ""                  # keterangan dari peramban (kemungkinan model, peramban, layar); bukan kunci akses
 
     @classmethod
     def from_dict(cls, item: dict) -> "CameraSpec":
@@ -148,8 +152,35 @@ class CameraSpec:
             raise ValueError("id atau kunci perangkat tidak valid")
         if not isinstance(spec.ip, str) or parse_ip(spec.ip) is None:      # berkas bisa diedit tangan
             spec.ip = spec.ip_since = ""
+        spec.ip_since = spec.ip_since if isinstance(spec.ip_since, str) else ""
+        spec.ip_history = _clean_history(spec.ip_history, spec.ip)
+        spec.detail = _clean_detail(spec.detail)
         spec.closed = bool(spec.closed)             # nilai aneh dibaca sebagai tertutup: salah ke arah yang melindungi privasi
         return spec
+
+
+def _clean_detail(value) -> str:
+    """Keterangan perangkat dikirim peramban, jadi tidak dipercaya: bukan teks dibuang, kontrol dihapus, dipotong."""
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", value)).strip()[:MAX_DETAIL]
+
+
+def _clean_history(value, current: str = "") -> list:
+    """Riwayat IP dari berkas yang bisa diedit tangan: hanya entri dengan IP sah, satu per IP, tanpa IP yang sedang dipakai
+    (itu bukan 'sebelumnya'), paling banyak MAX_IP_HISTORY."""
+    out, seen = [], {current}
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        addr = parse_ip(item.get("ip")) if isinstance(item.get("ip"), str) else None
+        if addr is None or str(addr) in seen:
+            continue
+        seen.add(str(addr))
+        since, until = item.get("since"), item.get("until")
+        out.append({"ip": str(addr), "since": since if isinstance(since, str) else "",
+                    "until": until if isinstance(until, str) else ""})
+    return out[:MAX_IP_HISTORY]
 
 
 def _clean_name(value) -> str:
@@ -334,11 +365,11 @@ class Camera:
                 "status": self.status, "message": self.message, "detector": self._detector_status(),
                 "fps": round(self.fps, 1), "size": list(self.size) if self.size else None,
                 "uptime_s": round(time.time() - self.connected_since) if self.connected_since else None,
-                "counts_today": counts, "seq": self.events.seq,
+                "counts_today": counts, "seq": self.events.seq, "detail": spec.detail,
                 "last_event": ({"no": last["no"], "kind": last["kind"], "ts": last["ts"]} if last else None),
             }
             if admin:
-                out["ip"], out["ip_since"] = spec.ip, spec.ip_since
+                out["ip"], out["ip_since"], out["ip_history"] = spec.ip, spec.ip_since, [dict(h) for h in spec.ip_history]
             return out
 
     # ---------------------------------------------------------------- pekerja
@@ -596,19 +627,39 @@ class CameraManager:
         return found
 
     def note_ip(self, cam: Camera, ip: str) -> None:
-        """Catat IP terakhir perangkat sebagai penanda untuk pusat. Ditulis ke disk hanya saat IP-nya berubah."""
+        """Catat IP terakhir perangkat sebagai penanda untuk pusat dan ingat IP sebelumnya (paling banyak MAX_IP_HISTORY,
+        satu entri per IP). Ditulis ke disk hanya saat IP-nya berubah."""
         if not ip or cam.spec.ip == ip or parse_ip(ip) is None:
             return
         with self._lock:
-            if cam.spec.ip == ip or self._cams.get(cam.spec.id) is not cam:    # sudah tercatat, atau baru dihapus
+            spec = cam.spec
+            if spec.ip == ip or self._cams.get(spec.id) is not cam:    # sudah tercatat, atau baru dihapus
                 return
-            cam.reconfigure(replace(cam.spec, ip=ip, ip_since=now().isoformat(timespec="seconds")), restart=False)
-            try:
-                self._save()
-            except OSError:
-                log.exception("gagal menyimpan IP perangkat %s", cam.spec.name)
+            stamp = now().isoformat(timespec="seconds")
+            history = [h for h in spec.ip_history if h["ip"] != ip]          # IP sekarang tidak pernah ada di riwayat
+            if spec.ip:
+                history.insert(0, {"ip": spec.ip, "since": spec.ip_since, "until": stamp})
+            cam.reconfigure(replace(spec, ip=ip, ip_since=stamp, ip_history=history[:MAX_IP_HISTORY]), restart=False)
+            self._save_quietly(cam, "IP")
 
-    def register(self, key: str, name: str = "") -> tuple[Camera, bool]:
+    def note_detail(self, cam: Camera, detail) -> None:
+        """Perbarui keterangan perangkat dari peramban. Kosong atau tidak sah tidak menghapus yang sudah ada."""
+        detail = _clean_detail(detail)
+        if not detail or cam.spec.detail == detail:
+            return
+        with self._lock:
+            if cam.spec.detail == detail or self._cams.get(cam.spec.id) is not cam:
+                return
+            cam.reconfigure(replace(cam.spec, detail=detail), restart=False)
+            self._save_quietly(cam, "keterangan")
+
+    def _save_quietly(self, cam: Camera, what: str) -> None:
+        try:
+            self._save()
+        except OSError:
+            log.exception("gagal menyimpan %s perangkat %s", what, cam.spec.name)
+
+    def register(self, key: str, name: str = "", detail: str = "") -> tuple[Camera, bool]:
         """Kamera milik perangkat dengan kunci `key`; dibuat bila belum ada. Mengembalikan (kamera, baru?).
 
         Nama bawaan dari peramban hanya dipakai saat pertama kali; sesudah itu nama yang diubah pemilik tetap."""
@@ -641,7 +692,8 @@ class CameraManager:
                 while final in taken:                          # nama kembar menyulitkan membaca laporan
                     n += 1
                     final = f"{base[:36]} {n}"
-                spec = CameraSpec(id=new_id(), device=key, name=final, created=now().isoformat(timespec="seconds"))
+                spec = CameraSpec(id=new_id(), device=key, name=final, created=now().isoformat(timespec="seconds"),
+                                 detail=_clean_detail(detail))
                 cam = Camera(spec, self.root, self.detector, self.sidewalk)
                 self._cams[spec.id] = cam
             if cam is not None or freed:
