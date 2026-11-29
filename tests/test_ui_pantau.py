@@ -556,15 +556,23 @@ def test_pusat_menutup_kamera_perangkat_dari_jauh_dan_tetap_tertutup(server, api
 
 def test_server_menolak_perangkat_baru_alasan_tampil_kamera_mati_dan_bisa_dicoba_lagi(server, api, page):
     """Slot penuh dan semuanya baru dipakai: dulu layar macet di 'menunggu server menjawab' dengan kamera menyala."""
-    from sidewalk_sentinel.cameras import MAX_CAMERAS
-    ids = [add_device(api, f"P{i}") for i in range(MAX_CAMERAS)]
+    app = server[0]
+    batas, app.cams.max_devices = app.cams.max_devices, 4
+    try:
+        _server_menolak_perangkat_baru(server, api, page, 4)
+    finally:
+        app.cams.max_devices = batas
+
+
+def _server_menolak_perangkat_baru(server, api, page, BATAS):
+    ids = [add_device(api, f"P{i}") for i in range(BATAS)]
     page.add_init_script(SCENE)
     page.add_init_script(TRACK)
     sent = _frames(page)
     page.goto(page.base)
     page.wait_for_selector("#blocked:not([hidden])", timeout=15000)
     kartu = page.inner_text("#blocked")
-    assert "Server menolak perangkat ini" in kartu and f"Batas {MAX_CAMERAS} perangkat" in kartu and "Setelan" in kartu, kartu
+    assert "Server menolak perangkat ini" in kartu and f"Batas {BATAS} perangkat" in kartu and "Setelan" in kartu, kartu
     assert page.locator("#bAct").inner_text() == "Coba lagi"
     assert page.locator("#conn").inner_text().strip() == "Kamera mati" and page.evaluate("document.documentElement.dataset.state") == "off"
     assert page.evaluate(SEMUA_BERHENTI), "ditolak server: kamera tidak boleh tetap menyala tanpa ada yang menerima gambarnya"
@@ -582,7 +590,7 @@ def test_server_menolak_perangkat_baru_alasan_tampil_kamera_mati_dan_bisa_dicoba
         page.wait_for_timeout(100)
     assert sent, "gambar harus terkirim lagi setelah tersambung"
     assert page.evaluate("window.__streams.length") == 2, "kamera menyala lagi"
-    assert len(cams(api)) == MAX_CAMERAS
+    assert len(cams(api)) == BATAS
 
 
 @pytest.mark.parametrize("status,alasan", [
@@ -1090,6 +1098,15 @@ def test_pusat_melihat_semua_perangkat_dan_ip_penandanya_di_peramban(server, api
     assert "komputer pusat" in page.inner_text("#sPrivText") and "semua perangkat" in page.inner_text("#sPrivText")
     row = page.inner_text("#devs")
     assert "Gerbang belakang" in row and "IP 203.0.113.7" in row, row
+    assert "Tidak mengirim" in row, "perangkat yang tidak mengirim gambar harus kelihatan, agar sisa mudah dikenali di antara banyak perangkat"
+    from support import Street
+    aktif = Phone(api, name="Aktif")
+    aktif.register()
+    aktif.stream(Street().frame, 1.5, until=lambda s: s["status"] != "menunggu")
+    page.reload()
+    page.wait_for_selector("#sOthers:not([hidden])")
+    baris = {li.locator("b").inner_text(): li.inner_text() for li in page.locator("#devs li").all()}
+    assert "Tidak mengirim" in baris["Gerbang belakang"] and "Tidak mengirim" not in baris["Aktif"], baris
     assert "Unduh semua kejadian" in page.inner_text("body")
 
 

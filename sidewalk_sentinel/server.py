@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from . import access, qr, tls, tunnel
-from .cameras import MAX_CAMERAS, CameraClosed, CameraManager
+from .cameras import DEFAULT_MAX_DEVICES, CameraClosed, CameraManager
 from .detector import (DEFAULT_SIDEWALK, DEFAULT_WEIGHTS, DetectorUnavailable, SidewalkSegmenter,
                        VehicleDetector)
 from .config import Config
@@ -54,7 +54,7 @@ def lan_ip() -> str:
 
 class App:
     def __init__(self, data_dir: str | Path, token: str | None = None, retention_days: int = 30,
-                 detector=None, sidewalk: SidewalkSegmenter | None = None):
+                 detector=None, sidewalk: SidewalkSegmenter | None = None, max_devices: int = DEFAULT_MAX_DEVICES):
         self.root = Path(data_dir).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.token = token
@@ -66,7 +66,7 @@ class App:
         self._connect = {"mode": None, "state": "off", "url": None, "svg": None, "message": ""}
         self._connect_lock = threading.Lock()
         self.detector, self.sidewalk = detector, sidewalk
-        self.cams = CameraManager(self.root, retention_days, detector=detector, sidewalk=sidewalk)
+        self.cams = CameraManager(self.root, retention_days, detector=detector, sidewalk=sidewalk, max_devices=max_devices)
         self.cams.start()
 
     def set_connect(self, **kw) -> None:
@@ -403,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if n == 2:
             if method == "GET":
-                return self._json({"cams": [c.info(admin=center) for c in scope], "max": MAX_CAMERAS,
+                return self._json({"cams": [c.info(admin=center) for c in scope], "max": self.app.cams.max_devices,
                                    "now": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
             return self._error(405, "metode tidak diizinkan")
 
@@ -496,12 +496,13 @@ def make_server(host: str, port: int, data_dir: str | Path, lan: bool = False,
                 token: str | None = None, retention_days: int = 30, https: bool = False,
                 hosts: list[str] | None = None, detector=None, sidewalk: SidewalkSegmenter | None = None,
                 weights: str = DEFAULT_WEIGHTS, sidewalk_weights: str | Path | None = DEFAULT_SIDEWALK,
-                device: str | None = None) -> tuple[_Server, App]:
+                device: str | None = None, max_devices: int = DEFAULT_MAX_DEVICES) -> tuple[_Server, App]:
     if detector is None:                              # tes menyuntikkan detektor sendiri; pemakaian nyata memuat YOLO
         detector = VehicleDetector(weights, device)
         if sidewalk is None:
             sidewalk = SidewalkSegmenter(sidewalk_weights, device)
-    app = App(data_dir, token=token, retention_days=retention_days, detector=detector, sidewalk=sidewalk)
+    app = App(data_dir, token=token, retention_days=retention_days, detector=detector, sidewalk=sidewalk,
+              max_devices=max_devices)
     app.lan = lan
     try:
         ctx = None
@@ -535,7 +536,7 @@ def _show_qr(url: str) -> None:
 def serve(host: str = "127.0.0.1", port: int = 8000, data_dir: str | Path = "data", lan: bool = False,
           retention_days: int = 30, https: bool = False, weights: str = DEFAULT_WEIGHTS,
           sidewalk_weights: str | Path | None = DEFAULT_SIDEWALK, device: str | None = None,
-          hp: bool = False, open_browser: bool = False) -> None:
+          hp: bool = False, open_browser: bool = False, max_devices: int = DEFAULT_MAX_DEVICES) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     exe = tunnel.find_cloudflared() if hp else None
     mode = ("tunnel" if exe else "lan") if hp else None
@@ -551,7 +552,7 @@ def serve(host: str = "127.0.0.1", port: int = 8000, data_dir: str | Path = "dat
     try:
         server, app = make_server(host, port, data_dir, lan=lan, token=token, retention_days=retention_days,
                                   https=https, hosts=[ip, "localhost"], weights=weights,
-                                  sidewalk_weights=sidewalk_weights, device=device)
+                                  sidewalk_weights=sidewalk_weights, device=device, max_devices=max_devices)
     except tls.TlsUnavailable as e:
         raise SystemExit(str(e))
     app.trust_proxy = mode == "tunnel"                # IP asli HP ada di header Cloudflare (hanya dari loopback)

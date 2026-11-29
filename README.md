@@ -59,10 +59,17 @@ alamatnya yang ikut. Selama alamatnya lengkap, browser mana pun yang membukanya 
 di bilah alamat dan riwayat HP: jangan bagikan tangkapan layarnya, dan jangan menyalin alamat itu ke tempat lain.
 Setiap browser yang dipakai terdaftar sebagai perangkat sendiri, jadi pindah browser menambah satu perangkat di Setelan
 (hapus yang lama di sana). Alamat tunnel berganti tiap `--hp` dijalankan, dan tiap alamat dihitung sebagai browser baru.
-Server menerima paling banyak 8 perangkat. Saat penuh, perangkat kosong yang paling lama dipakai ulang otomatis: tidak
-sedang mengirim, belum punya kejadian, tanpa zona atau pengaturan buatan pemilik, tidak ditutup atau dijeda pemilik, dan
-terdaftar lebih dari 10 menit. Bila tidak ada yang memenuhi syarat itu, layar menulis alasannya ("Server menolak perangkat
-ini"), kamera dimatikan, dan tombol **Coba lagi** muncul setelah pusat menghapus perangkat di Setelan. Gangguan sementara
+Jumlah perangkat tidak lagi dibatasi sampai 8: bawaannya 64 dan bisa diubah dengan `--max-devices N` (itu hanya pengaman
+agar pendaftaran tak terbatas tidak memenuhi disk). Perangkat sisa sesi lama dibersihkan otomatis setiap ada perangkat
+baru yang mendaftar: yang tidak sedang mengirim, belum punya kejadian, tanpa zona atau pengaturan buatan pemilik, tidak
+ditutup atau dijeda pemilik, dan terdaftar lebih dari 24 jam. Pemilik yang kembali tetap memakai kameranya, dan di Setelan
+perangkat yang tidak mengirim diberi tanda "Tidak mengirim". Bila batas tercapai, perangkat kosong yang paling lama (lebih
+dari 10 menit) dipakai ulang; bila tidak ada, layar menulis alasannya ("Server menolak perangkat ini"), kamera dimatikan, dan
+tombol **Coba lagi** muncul setelah pusat menghapus perangkat di Setelan atau server dijalankan dengan `--max-devices`
+lebih besar. Model YOLO dipakai bersama oleh semua kamera, jadi kapasitas deteksi dibagi di antara semua yang sedang
+mengirim. Simulasi dengan model tiruan berlatensi 80 ms (bukan YOLO sungguhan) menunjukkan total mentok sekitar 12 frame per
+detik: 1 HP ~4,6 fps, 4 HP ~3 fps, 8 HP ~2 fps, 16 HP ~1 fps, dan pembagiannya belum merata (selisih antar kamera bisa
+sampai 4 kali lipat). Kecepatan YOLO sungguhan di laptop Anda belum diukur; pembagian yang adil belum dibuat. Gangguan sementara
 (jaringan putus, server sibuk) tidak menghentikan kamera: alasannya tampil di layar dan sambungan dicoba lagi tiap 3 detik.
 Permintaan yang tidak dijawab juga diputus: 20 detik untuk permintaan biasa, 10 detik untuk satu gambar, 120 detik untuk usulan
 zona (model trotoar bisa lama di CPU), lalu dianggap gangguan sementara.
@@ -252,7 +259,7 @@ Opsi baris perintah:
 
 ```powershell
 python main.py [--host H] [--port P] [--hp] [--https] [--lan] [--data DIR] [--no-open] [--retention-days 30]
-               [--weights W] [--sidewalk-weights W] [--device D]
+               [--max-devices 64] [--weights W] [--sidewalk-weights W] [--device D]
 ```
 
 `--hp` memakai tunnel Cloudflare bila `cloudflared` ada, selain itu `--https`. `--https` otomatis ikut `--lan`. Kejadian yang lebih tua dari `--retention-days` dan yang melebihi 5000 per perangkat
@@ -297,7 +304,8 @@ dan detektor diganti tiruan (`tests/support.py`).
   yang terlewat sebentar, kendaraan yang pergi, ukuran minimum, dan pengaturan yang diteruskan ke detektor.
 - `test_cameras.py` dan `test_store.py`: kamera perangkat, pendaftaran, pemulihan setelah restart (termasuk setelan
   versi lama), validasi frame, status model, usulan zona, penyimpanan kejadian, pelacak lama kejadian, dan pemakaian ulang slot
-  perangkat (hanya yang kosong, tua, dan tidak dipakai pemilik yang boleh tergusur).
+  perangkat (hanya yang kosong, tua, dan tidak dipakai pemilik yang boleh tergusur), pembersihan sisa sesi lama, dan
+  `--max-devices`.
 - `test_access.py` dan `test_isolation.py`: aturan peran (sambungan lokal sungguhan, header proxy, Host, DNS rebinding,
   IP penanda) dan pemisahan data di setiap jalur API: perangkat A tidak bisa membaca, mengubah, atau menghapus milik B,
   tamu tanpa perangkat tidak melihat apa pun, pusat melihat semuanya, dan IP tidak pernah sampai ke perangkat.

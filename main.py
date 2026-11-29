@@ -35,6 +35,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="bobot YOLO segmentasi trotoar untuk usulan zona (bawaan models/trotoar.pt bila ada)")
     p.add_argument("--device", default=None, help="perangkat inferensi, mis. cpu, 0 (GPU pertama), mps")
     p.add_argument("--retention-days", type=int, default=30, help="simpan kejadian dan foto bukti selama ini (hari)")
+    p.add_argument("--max-devices", type=int, default=64,
+                   help="batas jumlah perangkat terdaftar (bawaan 64). Perangkat kosong yang lebih dari 24 jam tidak "
+                        "mengirim dibersihkan otomatis. Tiap kamera aktif memakai CPU untuk YOLO, jadi makin banyak "
+                        "yang aktif, makin jarang tiap kamera dicek modelnya")
     return p
 
 
@@ -42,7 +46,10 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "serve":                   # kebiasaan lama: `python main.py serve --https`
         argv = argv[1:]
-    a = build_parser().parse_args(argv)
+    parser = build_parser()
+    a = parser.parse_args(argv)
+    if a.max_devices < 1:
+        parser.error("--max-devices harus minimal 1")
     from sidewalk_sentinel.server import serve
     if not a.no_open and not (a.lan or a.https or a.hp):
         threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{a.port}/")).start()
@@ -50,7 +57,7 @@ def main(argv=None) -> int:
     if a.sidewalk_weights:
         kw["sidewalk_weights"] = a.sidewalk_weights
     serve(host=a.host, port=a.port, data_dir=a.data, lan=a.lan, retention_days=a.retention_days, https=a.https,
-          hp=a.hp, open_browser=not a.no_open, **kw)
+          hp=a.hp, open_browser=not a.no_open, max_devices=a.max_devices, **kw)
     return 0
 
 
