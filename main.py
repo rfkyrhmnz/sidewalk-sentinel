@@ -29,8 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lan", action="store_true", help="dengarkan di semua antarmuka, tautan berkunci untuk HP")
     p.add_argument("--data", default="data", help="folder kejadian dan foto bukti (aman dihapus)")
     p.add_argument("--no-open", action="store_true", help="jangan buka browser otomatis")
-    p.add_argument("--weights", default="yolo11n.pt",
-                   help="bobot YOLO untuk kendaraan (bawaan yolo11n.pt, diunduh sekali; boleh jalur ke berkas .pt sendiri)")
+    p.add_argument("--weights", default=None,
+                   help="bobot YOLO untuk kendaraan (jalur ke berkas .pt). Tanpa opsi ini: models/kendaraan.pt bila ada "
+                        "(hasil latihan sendiri, lihat latih/TUTOR.md), selain itu yolo11n.pt (diunduh sekali)")
     p.add_argument("--sidewalk-weights", default=None,
                    help="bobot YOLO segmentasi trotoar untuk usulan zona (bawaan models/trotoar.pt bila ada)")
     p.add_argument("--device", default=None, help="perangkat inferensi, mis. cpu, 0 (GPU pertama), mps")
@@ -50,10 +51,14 @@ def main(argv=None) -> int:
     a = parser.parse_args(argv)
     if a.max_devices < 1:
         parser.error("--max-devices harus minimal 1")
+    from sidewalk_sentinel.detector import pilih_bobot
     from sidewalk_sentinel.server import serve
+    bobot, sumber = pilih_bobot(a.weights)
+    if sumber == "latihan":
+        print(f"Model kendaraan: hasil latihan Anda ({bobot}). Hapus berkas itu untuk kembali ke yolo11n.pt.")
     if not a.no_open and not (a.lan or a.https or a.hp):
         threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{a.port}/")).start()
-    kw = {"weights": a.weights, "device": a.device}
+    kw = {"weights": bobot, "device": a.device}
     if a.sidewalk_weights:
         kw["sidewalk_weights"] = a.sidewalk_weights
     serve(host=a.host, port=a.port, data_dir=a.data, lan=a.lan, retention_days=a.retention_days, https=a.https,
