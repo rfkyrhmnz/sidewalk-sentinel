@@ -13,7 +13,10 @@ memberi hak pusat kepada setiap HP yang masuk lewat tunnel. Yang dipakai:
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
+import secrets
+from pathlib import Path
 
 PROXY_HEADERS = ("cf-connecting-ip", "cf-ray", "cf-visitor", "cf-ipcountry", "true-client-ip", "x-forwarded-for",
                  "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip", "forwarded", "via")
@@ -63,15 +66,49 @@ def is_center(peer: str, headers) -> bool:
     return name in LOCAL_NAMES or is_loopback(name)
 
 
-def client_ip(peer: str, headers, trust_proxy: bool = False) -> str:
+def client_ip(peer: str, headers, trust_proxy: bool = False, header: str = "cf-connecting-ip") -> str:
     """IP yang dicatat sebagai penanda perangkat ('' bila tidak dikenali).
 
-    Di belakang tunnel, alamat asli ada di Cf-Connecting-Ip. Header itu dipercaya hanya bila sambungan datang dari
-    loopback (cloudflared) dan server ini sendiri yang menjalankan tunnel (`trust_proxy`). Dari klien lain header itu
-    gampang dipalsukan, jadi diabaikan."""
+    Di belakang tunnel, alamat asli ada di header proxy: Cf-Connecting-Ip (Cloudflare) atau X-Forwarded-For (Tailscale
+    Funnel). Header itu dipercaya hanya bila sambungan datang dari loopback (proses tunnel di mesin ini) dan server ini
+    sendiri yang menjalankan tunnel (`trust_proxy`), dan hanya header milik tunnel yang dipakai: header lain bisa
+    dikirim klien sesuka hati. Pada X-Forwarded-For yang dipakai entri terakhir, yaitu yang ditambahkan proxy terdekat;
+    entri sebelumnya bisa ditulis klien. Dari klien lain header diabaikan."""
     addr = parse_ip(peer)
     if trust_proxy and addr is not None and addr.is_loopback:
-        real = parse_ip(_lower(headers).get("cf-connecting-ip", ""))
+        value = _lower(headers).get(header.lower(), "")
+        if header.lower() == "x-forwarded-for":
+            value = value.rsplit(",", 1)[-1]
+        real = parse_ip(value)
         if real is not None:
             return str(real)
     return str(addr) if addr is not None else ""
+
+
+KEY_FILE = "kunci_akses.txt"
+_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+
+def load_or_create_key(path, replace: bool = False) -> str:
+    """Kunci tautan HP yang disimpan di berkas, supaya alamat dan kode QR sama setelah server dijalankan ulang.
+
+    Berkas yang hilang, kosong, atau isinya tidak berbentuk kunci diganti kunci baru; `replace=True` memaksa kunci baru
+    (mencabut tautan lama, mis. bila tautannya terlanjur dibagikan)."""
+    path = Path(path)
+    if not replace:
+        try:
+            current = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            current = ""
+        if _KEY.fullmatch(current):
+            return current
+    key = secrets.token_urlsafe(12)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(key + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)                          # hanya pemilik; di Windows hampir tak berpengaruh
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    return key
