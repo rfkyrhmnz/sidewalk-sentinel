@@ -11,20 +11,24 @@ Pemakaian (dari akar repo; footage diekstrak ke latih/footage, lihat latih/TUTOR
     python latih/latih_otomatis.py --hanya-label           # guru melabeli saja, untuk Anda tinjau dan koreksi
     python latih/latih_otomatis.py                         # label guru -> latih murid -> ukur
     python latih/latih_otomatis.py --label latih/footage/label --murid yolo11s.pt --epochs 80
-Hasil (bobot, dataset, label guru) ada di latih/hasil/ (tidak ikut git). Pakai di aplikasi:
-    python main.py --weights latih/hasil/latih/murid/weights/best.pt
+Hasil (bobot, dataset, label guru) ada di latih/hasil/ (tidak ikut git). Dengan --pasang, bobot terbaik disalin ke
+models/kendaraan.pt, dan sejak itu `python main.py` (juga --hp) memakainya otomatis, untuk laptop maupun HP. Tanpa --pasang
+aplikasi tidak berubah; model itu bisa dicoba dulu dengan `python main.py --weights <best.pt>`.
 """
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
 DI_SINI = Path(__file__).resolve().parent
 sys.path.insert(0, str(DI_SINI))
+sys.path.insert(0, str(DI_SINI.parent))
 
 import bagi  # noqa: E402
 import ukur  # noqa: E402
+from sidewalk_sentinel.detector import MODEL_KENDARAAN  # noqa: E402  (satu sumber kebenaran dengan aplikasi)
 
 
 def klip(v: float) -> float:
@@ -69,6 +73,18 @@ def latih_ultralytics(murid: str, data: Path, project: Path, name: str, **argume
     return best
 
 
+def pasang(best: Path, tujuan: Path) -> Path | None:
+    """Salin best.pt ke `tujuan` (models/kendaraan.pt). Berkas lama dicadangkan sebagai kendaraan.lama.pt.
+    -> jalur cadangan, atau None bila belum ada berkas lama."""
+    tujuan.parent.mkdir(parents=True, exist_ok=True)
+    cadangan = None
+    if tujuan.is_file():
+        cadangan = tujuan.with_name(f"{tujuan.stem}.lama{tujuan.suffix}")
+        shutil.copy2(tujuan, cadangan)
+    shutil.copy2(best, tujuan)
+    return cadangan
+
+
 def bandingkan(val_gambar: Path, val_label: Path, manifest: dict, awal: str, baru: str, imgsz: list[int], conf: float,
                prediktor=ukur.prediktor_ultralytics) -> dict:
     """Ukur murid sebelum dan sesudah latihan pada gambar val. -> {"sebelum": hasil, "sesudah": hasil} untuk imgsz pertama."""
@@ -85,7 +101,8 @@ def bandingkan(val_gambar: Path, val_label: Path, manifest: dict, awal: str, bar
     return keluar
 
 
-def jalankan_semua(a, prediktor=ukur.prediktor_ultralytics, pelatih=latih_ultralytics, pembanding=bandingkan) -> int:
+def jalankan_semua(a, prediktor=ukur.prediktor_ultralytics, pelatih=latih_ultralytics, pembanding=bandingkan,
+                   tujuan_pasang: Path | None = None) -> int:
     footage, keluar = a.footage, a.keluar
     gambar, deploy, mf = footage / "gambar", footage / "gambar_deploy", footage / "manifest.csv"
     kurang = [str(p) for p in (gambar, deploy, mf) if not p.exists()]
@@ -128,7 +145,18 @@ def jalankan_semua(a, prediktor=ukur.prediktor_ultralytics, pelatih=latih_ultral
     ukur_catatan = ("angka di atas = kesesuaian dengan label guru, bukan ketepatan lapangan" if not a.label
                     else "angka di atas dihitung terhadap label koreksi Anda")
     print(f"\ncatatan: {ukur_catatan}; val hanya {h['jumlah']['val']} gambar, jadi angkanya kasar.")
-    print(f"bobot terbaik: {best}\npakai: python main.py --weights {best}")
+    print(f"bobot terbaik: {best}")
+    tujuan = tujuan_pasang or MODEL_KENDARAAN
+    if a.pasang:
+        cadangan = pasang(best, tujuan)
+        print(f"terpasang: {tujuan}" + (f" (berkas lama dicadangkan di {cadangan.name})" if cadangan else ""))
+        print("sekarang `python main.py` dan `python main.py --hp` memakainya otomatis (laptop dan HP satu model).")
+        print(f"kembali ke model bawaan: hapus {tujuan}")
+    else:
+        print("belum dipasang; aplikasi masih memakai model lama. Coba dulu tanpa memasang:")
+        print(f"    python main.py --weights \"{best}\"")
+        print("bila hasil ukurnya memuaskan, pasang dengan menjalankan lagi dengan --pasang atau:")
+        print(f"    Copy-Item \"{best}\" \"{tujuan}\"")
     return 0
 
 
@@ -138,6 +166,8 @@ def buat_parser() -> argparse.ArgumentParser:
     ap.add_argument("--keluar", type=Path, default=DI_SINI / "hasil")
     ap.add_argument("--label", type=Path, help="folder label koreksi sendiri; bila kosong, guru yang melabeli")
     ap.add_argument("--hanya-label", action="store_true", help="berhenti setelah guru melabeli (untuk ditinjau)")
+    ap.add_argument("--pasang", action="store_true",
+                    help="setelah selesai, salin bobot terbaik ke models/kendaraan.pt agar aplikasi memakainya otomatis")
     ap.add_argument("--guru", default="yolo11x.pt")
     ap.add_argument("--imgsz-guru", type=int, default=1280)
     ap.add_argument("--conf-guru", type=float, default=0.35, help="lebih tinggi dari aplikasi: label guru harus bersih")

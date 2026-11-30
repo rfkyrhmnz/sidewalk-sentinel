@@ -388,7 +388,10 @@ def test_alur_penuh_dengan_label_guru(tmp_path, capsys):
     assert val_g == tmp_path / "hasil" / "dataset" / "images" / "val" and val_l == tmp_path / "hasil" / "dataset" / "labels" / "val"
     assert awal == "yolo11s.pt" and baru.endswith("best.pt") and imgsz == [640, 960] and conf == 0.30
     assert "train 3 gambar, val 2 gambar (label guru)" in teks
-    assert "kesesuaian dengan label guru, bukan ketepatan lapangan" in teks and "pakai: python main.py --weights" in teks
+    assert "kesesuaian dengan label guru, bukan ketepatan lapangan" in teks
+    best = tmp_path / "hasil" / "latih" / "murid" / "weights" / "best.pt"
+    assert f"bobot terbaik: {best}" in teks
+    assert "belum dipasang; aplikasi masih memakai model lama" in teks and f'python main.py --weights "{best}"' in teks
 
 
 def test_device_tidak_diteruskan_bila_kosong(tmp_path):
@@ -608,3 +611,51 @@ def test_cetak_presisi_strip_bila_tanpa_prediksi(capsys):
     ukur.cetak({"total": total, "palsu": {}, "pred": {}}, 640, 0.3, [])
     teks = capsys.readouterr().out
     assert "recall 0.00  presisi -  positif palsu 0" in teks and "nan" not in teks
+
+
+# ---------------------------------------------------------------- memasang hasil latihan ke aplikasi
+def test_tujuan_pasang_sama_dengan_yang_dibaca_aplikasi():
+    from sidewalk_sentinel import detector
+    assert L.MODEL_KENDARAAN is detector.MODEL_KENDARAAN
+    assert L.MODEL_KENDARAAN.parts[-2:] == ("models", "kendaraan.pt")
+
+
+def test_pasang_menyalin_dan_mencadangkan_berkas_lama(tmp_path):
+    best = tmp_path / "best.pt"
+    best.write_text("baru")
+    tujuan = tmp_path / "models" / "kendaraan.pt"
+    assert L.pasang(best, tujuan) is None                                # belum ada berkas lama: tidak ada cadangan
+    assert tujuan.read_text() == "baru"
+    best.write_text("lebih baru")
+    cadangan = L.pasang(best, tujuan)
+    assert tujuan.read_text() == "lebih baru" and cadangan == tmp_path / "models" / "kendaraan.lama.pt"
+    assert cadangan.read_text() == "baru"                                # berkas sebelumnya, bukan yang terbaru
+    best.write_text("terbaru")
+    L.pasang(best, tujuan)
+    assert cadangan.read_text() == "lebih baru"                          # cadangan selalu satu langkah di belakang
+
+
+def test_pasang_lewat_alur_penuh(tmp_path, capsys):
+    ft = _footage(tmp_path)
+    tujuan = tmp_path / "models" / "kendaraan.pt"
+    p = Pelacak()
+    kode = L.jalankan_semua(_args(tmp_path, ft, "--pasang"), prediktor=p.prediktor, pelatih=p.pelatih, pembanding=p.pembanding,
+                            tujuan_pasang=tujuan)
+    teks = capsys.readouterr().out
+    assert kode == 0 and tujuan.read_text() == "bobot"
+    assert f"terpasang: {tujuan}" in teks and "berkas lama dicadangkan" not in teks
+    assert "python main.py` dan `python main.py --hp` memakainya otomatis" in teks and f"hapus {tujuan}" in teks
+    assert "belum dipasang" not in teks
+    L.jalankan_semua(_args(tmp_path, ft, "--pasang"), prediktor=p.prediktor, pelatih=p.pelatih, pembanding=p.pembanding,
+                     tujuan_pasang=tujuan)
+    assert "berkas lama dicadangkan di kendaraan.lama.pt" in capsys.readouterr().out
+
+
+def test_tanpa_pasang_tidak_menyentuh_models(tmp_path, capsys):
+    ft = _footage(tmp_path)
+    tujuan = tmp_path / "models" / "kendaraan.pt"
+    p = Pelacak()
+    L.jalankan_semua(_args(tmp_path, ft), prediktor=p.prediktor, pelatih=p.pelatih, pembanding=p.pembanding, tujuan_pasang=tujuan)
+    teks = capsys.readouterr().out
+    assert not tujuan.exists() and not tujuan.parent.exists()
+    assert f'Copy-Item "{tmp_path / "hasil" / "latih" / "murid" / "weights" / "best.pt"}" "{tujuan}"' in teks

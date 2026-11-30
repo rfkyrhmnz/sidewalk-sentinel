@@ -24,7 +24,21 @@ SIDEWALK_NAMES = ("sidewalk", "trotoar")
 
 DEFAULT_WEIGHTS = "yolo11n.pt"
 DEFAULT_SIDEWALK = Path(__file__).resolve().parent.parent / "models" / "trotoar.pt"
+MODEL_KENDARAAN = Path(__file__).resolve().parent.parent / "models" / "kendaraan.pt"   # hasil latihan sendiri, otomatis dipakai bila ada
 INSTALL_HINT = "Paket ultralytics belum terpasang. Jalankan: pip install ultralytics"
+
+
+def pilih_bobot(diminta: str | None = None, khusus: Path | None = None) -> tuple[str, str]:
+    """Model kendaraan yang dipakai aplikasi. -> (bobot, sumber), sumber: "diminta", "latihan", atau "bawaan".
+
+    Urutan: --weights bila diberikan; models/kendaraan.pt bila ada (hasil latihan, lihat latih/TUTOR.md); selain itu yolo11n.pt.
+    Satu aturan ini berlaku untuk semua kamera: HP hanya mengirim frame, YOLO selalu berjalan di server."""
+    if diminta:
+        return diminta, "diminta"
+    khusus = MODEL_KENDARAAN if khusus is None else khusus
+    if khusus.is_file():
+        return str(khusus), "latihan"
+    return DEFAULT_WEIGHTS, "bawaan"
 
 
 class DetectorUnavailable(RuntimeError):

@@ -125,11 +125,27 @@ Akhir keluaran memuat dua blok, `MURID SEBELUM` (bobot asli) dan `MURID SESUDAH`
 
 ## 8. Pasang di aplikasi
 
+Model kendaraan dipilih dengan satu aturan untuk semua kamera: HP hanya mengirim frame, YOLO selalu berjalan di laptop.
+Urutannya `--weights` bila diberikan, lalu `models\kendaraan.pt` bila ada, lalu `yolo11n.pt`. Jadi cukup memasang sekali:
+
+```powershell
+python latih\latih_otomatis.py --label latih\footage\label --pasang
+python main.py --hp
+```
+
+`--pasang` menyalin bobot terbaik ke `models\kendaraan.pt` (berkas lama dicadangkan sebagai `kendaraan.lama.pt`). Sesudah itu
+`python main.py` dan `python main.py --hp` memakai model baru tanpa opsi tambahan, dan aplikasi menulis di terminal bahwa ia
+memakai hasil latihan Anda.
+
+Tanpa `--pasang` aplikasi tidak berubah (jalan yang aman bila hasil ukurnya belum meyakinkan). Coba dulu tanpa memasang:
+
 ```powershell
 python main.py --weights latih\hasil\latih\murid\weights\best.pt
 ```
 
-Kembali ke model lama: jalankan tanpa `--weights`. Bila melatih dengan `--imgsz` selain 640, ubah juga `imgsz` di
+Bila sudah yakin: `Copy-Item latih\hasil\latih\murid\weights\best.pt models\kendaraan.pt`.
+
+Kembali ke model bawaan: hapus `models\kendaraan.pt`. Bila melatih dengan `--imgsz` selain 640, ubah juga `imgsz` di
 `sidewalk_sentinel\config.py` agar aplikasi memakai ukuran yang sama dengan latihan.
 
 ## 9. Bila laptop lambat: Colab
@@ -140,7 +156,7 @@ Kembali ke model lama: jalankan tanpa `--weights`. Bila melatih dengan `--imgsz`
 3. `!pip install -r requirements.txt`
 4. Seret `footage_latih.zip` ke panel Files, lalu `!unzip -q ../footage_latih.zip -d latih/footage`
 5. `!python latih/latih_otomatis.py --device 0` (tambahkan `--label ...` bila label koreksi sudah dipindahkan ke sana)
-6. Unduh `latih/hasil/latih/murid/weights/best.pt` dari panel Files.
+6. Unduh `latih/hasil/latih/murid/weights/best.pt` dari panel Files, lalu salin ke `models\kendaraan.pt` di laptop (langkah 8).
 
 ## 10. Menambah footage (yang paling menentukan)
 
