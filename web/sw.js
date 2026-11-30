@@ -1,6 +1,6 @@
 // Service worker: cangkang aplikasi tetap bisa dibuka tanpa jaringan. API tidak pernah di-cache.
-const CACHE = 'sentinel-v10';
-const SHELL = ['/', '/app.css', '/app.js', '/api.js', '/core.js', '/device.js', '/overlay.js', '/pantau.js', '/views.js', '/laporan.js', '/icon.svg', '/manifest.webmanifest'];
+const CACHE = 'sentinel-v15';
+const SHELL = ['/', '/app.css', '/app.js', '/api.js', '/core.js', '/device.js', '/model.js', '/overlay.js', '/pantau.js', '/views.js', '/laporan.js', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

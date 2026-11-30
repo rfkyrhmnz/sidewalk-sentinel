@@ -263,6 +263,7 @@ export function viewSetelan({ view, device: D, info }) {
         <div class="field"><label for="sName">Nama</label><input class="input" id="sName" maxlength="40" autocomplete="off" value="${esc(cam.name)}"></div>
         <div class="row"><button class="btn line" id="sNameSave" type="button">Simpan nama</button></div>
         <div id="sNameMsg"></div>
+        <p class="faint small" id="sDetail" hidden></p>
       </div></section>
 
     <section class="stack" aria-labelledby="sDeteksi"><h2 class="h3" id="sDeteksi">Deteksi</h2>
@@ -301,6 +302,7 @@ export function viewSetelan({ view, device: D, info }) {
            <p class="faint small">Setiap perangkat lain hanya melihat datanya sendiri.</p>`
         : `<p class="small">Anda hanya melihat data perangkat ini. Perangkat lain tidak bisa melihat kejadian atau foto bukti Anda.</p>
            <p class="faint small">Komputer pusat pemantauan melihat semua perangkat, termasuk kejadian, foto bukti, dan alamat IP perangkat ini.</p>`}
+        <p class="faint small">Tombol <b>Tutup kamera</b> di layar Pantau mematikan kamera sepenuhnya. Kamera tetap tertutup, juga setelah aplikasi dimuat ulang, sampai Anda membukanya lagi.</p>
       </div></section>
 
     <section class="stack" aria-labelledby="sData"><h2 class="h3" id="sData">Data</h2>
@@ -354,6 +356,12 @@ export function viewSetelan({ view, device: D, info }) {
   const ms = D.state && D.state.detector;
   setText($id('sModelState'), ms ? (MODEL_STATE[ms.state] || '') : '');
 
+  if (cam.detail) {                                      // apa yang terbaca otomatis, agar jelas kenapa namanya begitu
+    const el = $id('sDetail');
+    el.hidden = false;
+    el.textContent = `Terdeteksi: ${cam.detail}.${cam.detail.startsWith('Kemungkinan') ? ' Safari tidak memberi tahu model iPhone secara pasti. Ketik nama modelnya sendiri (misalnya iPhone 12 Pro) lalu simpan.' : ''}`;
+  }
+
   $id('sNameSave').onclick = async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -405,11 +413,19 @@ export function viewSetelan({ view, device: D, info }) {
       const ul = $id('devs');
       for (const o of others) {
         const li = document.createElement('li');
-        li.innerHTML = `<span class="stack"><b></b><span class="faint small"></span></span><button type="button" class="btn danger">${ICON.trash}<span>Hapus</span></button>`;
+        li.innerHTML = `<span class="stack"><b></b><span class="faint small" data-meta></span><span class="faint small" data-detail hidden></span><span class="faint small" data-ips hidden></span></span><button type="button" class="btn danger">${ICON.trash}<span>Hapus</span></button>`;
         li.querySelector('b').textContent = o.name;
-        const meta = li.querySelector('.small');
-        meta.textContent = `${ipLabel(o.ip)} · ${o.counts_today.parkir + o.counts_today.naik_trotoar} kejadian hari ini`;
+        const meta = li.querySelector('[data-meta]');
+        meta.textContent = `${ipLabel(o.ip)} · ${o.counts_today.parkir + o.counts_today.naik_trotoar} kejadian hari ini${o.closed ? ' · Kamera ditutup' : o.status === 'menunggu' ? ' · Tidak mengirim' : ''}`;
         if (o.ip_since) meta.title = `IP ini tercatat sejak ${new Date(o.ip_since).toLocaleString('id-ID')}`;
+        if (o.detail) { const el = li.querySelector('[data-detail]'); el.hidden = false; el.textContent = o.detail; }
+        if (o.ip_history && o.ip_history.length) {
+          const el = li.querySelector('[data-ips]');
+          const when = (s) => (s ? new Date(s).toLocaleString('id-ID') : '?');
+          el.hidden = false;
+          el.textContent = `IP sebelumnya: ${o.ip_history.map((h) => h.ip).join(', ')}`;
+          el.title = o.ip_history.map((h) => `${h.ip}: ${when(h.since)} sampai ${when(h.until)}`).join('\n');
+        }
         armed(li.querySelector('button'), async () => { await del(`/api/cams/${o.id}`); li.remove(); toast('Perangkat dihapus'); });
         ul.append(li);
       }

@@ -58,8 +58,30 @@ pemindai QR di iPhone dan Safari menyimpan cookie secara terpisah, jadi bila ala
 alamatnya yang ikut. Selama alamatnya lengkap, browser mana pun yang membukanya langsung masuk. Akibatnya kunci terlihat
 di bilah alamat dan riwayat HP: jangan bagikan tangkapan layarnya, dan jangan menyalin alamat itu ke tempat lain.
 Setiap browser yang dipakai terdaftar sebagai perangkat sendiri, jadi pindah browser menambah satu perangkat di Setelan
-(hapus yang lama di sana). Halaman "Akses ditolak" muncul bila alamat tidak memuat kunci yang berlaku, dan menunjuk cara
-memperbaikinya.
+(hapus yang lama di sana). Alamat tunnel berganti tiap `--hp` dijalankan, dan tiap alamat dihitung sebagai browser baru.
+Nama perangkat terisi otomatis saat pertama mendaftar, dari yang bisa dibaca peramban. Chrome di Android menyebut
+modelnya (misalnya "Samsung SM-A546E"). Safari di iPhone tidak pernah menyebut model, jadi namanya "iPhone" dan kolom
+keterangan memuat daftar KEMUNGKINAN dari ukuran layar (390×844 bisa iPhone 12, 12 Pro, 13, 13 Pro, 14, atau 16e). Ketik
+nama sendiri di Setelan (misalnya "iPhone 12 Pro"), dan nama itu tidak ditimpa tebakan lagi. Keterangan juga memuat peramban
+dan ukuran layar, jadi dua browser di HP yang sama (yang terdaftar sebagai dua perangkat) mudah dibedakan. Pusat mencatat
+IP tiap perangkat beserta lima IP sebelumnya; hanya tampil di Setelan pusat dan halaman `/hp`, tidak pernah ke perangkat.
+Lewat tunnel yang tercatat adalah IP publik yang dilihat Cloudflare (HP di Wi-Fi yang sama berbagi satu IP), bukan
+192.168.x.x; alamat jaringan lokal hanya terbaca dengan `--lan`.
+Jumlah perangkat tidak lagi dibatasi sampai 8: bawaannya 64 dan bisa diubah dengan `--max-devices N` (itu hanya pengaman
+agar pendaftaran tak terbatas tidak memenuhi disk). Perangkat sisa sesi lama dibersihkan otomatis setiap ada perangkat
+baru yang mendaftar: yang tidak sedang mengirim, belum punya kejadian, tanpa zona atau pengaturan buatan pemilik, tidak
+ditutup atau dijeda pemilik, dan terdaftar lebih dari 24 jam. Pemilik yang kembali tetap memakai kameranya, dan di Setelan
+perangkat yang tidak mengirim diberi tanda "Tidak mengirim". Bila batas tercapai, perangkat kosong yang paling lama (lebih
+dari 10 menit) dipakai ulang; bila tidak ada, layar menulis alasannya ("Server menolak perangkat ini"), kamera dimatikan, dan
+tombol **Coba lagi** muncul setelah pusat menghapus perangkat di Setelan atau server dijalankan dengan `--max-devices`
+lebih besar. Model YOLO dipakai bersama oleh semua kamera, jadi kapasitas deteksi dibagi di antara semua yang sedang
+mengirim. Simulasi dengan model tiruan berlatensi 80 ms (bukan YOLO sungguhan) menunjukkan total mentok sekitar 12 frame per
+detik: 1 HP ~4,6 fps, 4 HP ~3 fps, 8 HP ~2 fps, 16 HP ~1 fps, dan pembagiannya belum merata (selisih antar kamera bisa
+sampai 4 kali lipat). Kecepatan YOLO sungguhan di laptop Anda belum diukur; pembagian yang adil belum dibuat. Gangguan sementara
+(jaringan putus, server sibuk) tidak menghentikan kamera: alasannya tampil di layar dan sambungan dicoba lagi tiap 3 detik.
+Permintaan yang tidak dijawab juga diputus: 20 detik untuk permintaan biasa, 10 detik untuk satu gambar, 120 detik untuk usulan
+zona (model trotoar bisa lama di CPU), lalu dianggap gangguan sementara.
+Halaman "Akses ditolak" muncul bila alamat tidak memuat kunci yang berlaku, dan menunjuk cara memperbaikinya.
 
 Bila `cloudflared` tidak ditemukan, `--hp` otomatis memakai jalur Wi-Fi: HTTPS lokal dengan kode QR di terminal. HP dan
 laptop harus satu Wi-Fi, firewall Windows harus mengizinkan Python (pilih **Allow** saat ditanya), dan browser memberi
@@ -75,10 +97,59 @@ Di HP, taruh di dudukan dan colok ke pengisi daya: layar harus tetap menyala aga
 
 ```powershell
 python main.py --weights yolo11s.pt                      # model kendaraan yang lebih besar: lebih akurat, lebih lambat
-python main.py --weights runs\detect\train\weights\best.pt   # hasil fine-tune sendiri (harus punya kelas kendaraan COCO)
+python main.py --weights runs\detect\train\weights\best.pt   # mencoba hasil fine-tune sendiri (harus punya kelas kendaraan COCO)
 python main.py --sidewalk-weights models\trotoar.pt      # model segmentasi trotoar untuk zona otomatis
 python main.py --device 0                                # GPU pertama (bawaan: ditentukan ultralytics)
 ```
+
+Model kendaraan dipilih dengan satu aturan untuk semua kamera (HP hanya mengirim frame; YOLO selalu berjalan di server di
+laptop): `--weights` bila diberikan; selain itu `models\kendaraan.pt` bila ada (hasil latihan sendiri, tidak ikut git);
+selain itu `yolo11n.pt`. Jadi setelah `models\kendaraan.pt` terpasang, `python main.py` dan `python main.py --hp` sama-sama
+memakainya tanpa opsi tambahan. Kembali ke model bawaan: hapus berkas itu.
+
+### Bila kendaraan tidak terdeteksi
+
+Tanda utamanya: status **Memantau** tetapi tidak ada kotak sama sekali. Setiap kendaraan yang dilacak selalu digambar
+(kotak pucat di luar zona), jadi tanpa kotak berarti model tidak melihat kendaraan pada gambar itu. Penyebab yang paling
+sering, berurutan dari yang paling murah dicoba:
+
+1. **Orientasi.** YOLO dilatih pada kendaraan yang tegak. HP yang dipegang berdiri memfilmkan layar landscape melihat
+   semuanya miring 90°. Pegang HP mendatar, atau putar videonya.
+2. **Kepekaan.** Setelan, **Kepekaan** 5 menurunkan ambang keyakinan dari 0,30 ke 0,15.
+3. **Ukuran.** Kendaraan yang kecil di gambar sering terlewat, dan HP yang berdiri membuat gambar diperkecil lebih
+   banyak sebelum masuk model. Dekatkan kamera.
+4. **Model.** `yolo11n` adalah yang terkecil. Coba `python main.py --weights yolo11s.pt` (atau `yolo11m.pt`).
+5. **Isi gambar.** Model dilatih pada foto nyata. Render 3D, kartun, dan layar dengan pantulan atau garis moire sering
+   tidak dikenali. Uji pada kendaraan sungguhan sebelum menyimpulkan apa pun tentang akurasi.
+
+Untuk membuktikan penyebabnya, bukan menebak, ambil foto (atau rekam beberapa detik) dengan HP dan cara memegang yang
+sama saat gagal, lalu jalankan di komputer Anda:
+
+```powershell
+python tools\uji_deteksi.py foto_layar.jpg
+python tools\uji_deteksi.py rekaman.mp4 --frames 8 --weights yolo11s.pt --keluar hasil_uji
+```
+
+Skrip memakai detektor dan penyiapan gambar yang sama dengan aplikasi, mencoba empat putaran (0°, 90°, 180°, 270°) dan
+tiga ukuran masukan (640, 960, 1280), menghitung kotak pada keyakinan 0,30 (bawaan), 0,15, dan 0,05, lalu menulis
+kesimpulan dan menyimpan gambar berkotak dari kombinasi terbaik. Ia tidak mengubah apa pun di aplikasi.
+
+### Melatih model dengan footage sendiri
+
+Setelah penyebabnya jelas dan setelan (model, ukuran masukan) sudah dicoba, model bisa dilatih lanjut dengan footage
+lapangan. Langkah dari nol, perintah, dan cara membaca hasilnya ada di [`latih/TUTOR.md`](latih/TUTOR.md); ringkasnya:
+
+```powershell
+python latih\latih_otomatis.py --hanya-label     # model besar melabeli footage, Anda tinjau dan koreksi
+python latih\latih_otomatis.py --label latih\footage\label --pasang   # latih, ukur sebelum dan sesudah, lalu pasang
+python main.py --hp                              # laptop dan HP memakai model baru (models\kendaraan.pt) otomatis
+```
+
+Tanpa `--pasang` aplikasi tidak berubah; model hasil latihan bisa dicoba dulu dengan `--weights`.
+
+Footage dan hasil latihan disimpan di `latih\footage` dan `latih\hasil`, yang tidak ikut git karena memuat wajah dan plat
+nomor. Dengan footage sekecil beberapa puluh gambar, model hanya membaik di lokasi yang mirip; yang menentukan adalah
+variasi lokasi, cahaya, dan jarak, bukan jumlah epoch.
 
 ## Cara memakai
 
@@ -201,9 +272,9 @@ perangkat yang tidak ada. Titik akhir utama:
 | `GET /api/info` | versi, peran peminta (`pusat` atau `perangkat`), nilai bawaan, dan status model |
 | `POST /api/detector/retry` | memuat ulang model kendaraan setelah galat |
 | `POST /api/device` | mendaftarkan perangkat (kunci acak dari browser) atau mengambil kembali kameranya; menjawab dengan cookie `ss_dev` |
-| `POST /api/cams/<id>/frame` | satu frame JPEG; dijawab status, kotak deteksi, dan hitungan hari ini |
+| `POST /api/cams/<id>/frame` | satu frame JPEG; dijawab status, kotak deteksi, dan hitungan hari ini. Dijawab `409` bila kamera ditutup (isinya tidak dibaca) |
 | `POST /api/cams/<id>/propose-zone` | usulan poligon trotoar dari gambar terbaru perangkat (titik awal penyunting zona manual) |
-| `GET/POST/DELETE /api/cams/<id>` | informasi, setelan, dan penghapusan data perangkat |
+| `GET/POST/DELETE /api/cams/<id>` | informasi, setelan (`name`, `roi`, `settings`, `enabled` untuk Jeda, `closed` untuk Tutup kamera), dan penghapusan data perangkat |
 | `GET /api/cams/<id>/events` | kejadian perangkat (`?after=<no>`) |
 | `DELETE /api/cams/<id>/events/<no>` | hapus satu kejadian beserta foto buktinya (nomor tidak dipakai ulang) |
 | `GET /api/events` | semua kejadian (`kind`, `limit`, `offset`) |
@@ -218,7 +289,7 @@ Opsi baris perintah:
 
 ```powershell
 python main.py [--host H] [--port P] [--hp] [--https] [--lan] [--data DIR] [--no-open] [--retention-days 30]
-               [--weights W] [--sidewalk-weights W] [--device D]
+               [--max-devices 64] [--weights W] [--sidewalk-weights W] [--device D]
 ```
 
 `--hp` memakai tunnel Cloudflare bila `cloudflared` ada, selain itu `--https`. `--https` otomatis ikut `--lan`. Kejadian yang lebih tua dari `--retention-days` dan yang melebihi 5000 per perangkat
@@ -239,6 +310,10 @@ web/                        aplikasi web (PWA): index.html, app.css, app.js (ker
                             Setelan), laporan.js (grafik dan ringkasan), hp.html dan hp.js (halaman kode QR),
                             api.js, core.js, sw.js, manifest, ikon
 tools/make_icons.py         membuat ikon PNG dari desain SVG
+tools/uji_deteksi.py        mengukur apa yang dilihat YOLO pada foto atau video (putar, ukuran masukan, ambang)
+latih/                      latih_otomatis.py (label, bagi menurut lokasi, latih, ukur), ukur.py (recall per ukuran
+                            kotak, lokasi, kondisi), bagi.py, kelas_coco.txt, TUTOR.md; footage/ dan hasil/ lokal saja
+models/kendaraan.pt         (opsional, tidak ikut git) hasil latihan sendiri; dipakai otomatis bila ada
 tests/                      pytest
 ```
 
@@ -254,15 +329,25 @@ dan detektor diganti tiruan (`tests/support.py`).
 
 - `test_detector.py`: penyaring kelas (tangan, orang, ponsel, dan benda lain dibuang), konversi mask ke poligon, status
   pemuatan model (memuat, galat, coba lagi), dan usulan zona dari keluaran model trotoar tiruan.
+- `test_uji_deteksi.py`: alat diagnosis deteksi dengan detektor tiruan yang perilakunya diketahui (hanya terlihat bila
+  tegak, hanya pada ukuran besar, ragu, nyaris pasti salah): putaran, penyiapan, hitungan per ambang, kesimpulan, berkas.
+- `test_bobot.py`: pemilihan model kendaraan (`--weights`, lalu `models/kendaraan.pt`, lalu `yolo11n.pt`), sama di mode laptop
+  dan mode HP.
+- `test_latih.py`: alat latih dengan detektor dan pelatih tiruan: pencocokan kotak (batas IoU, urutan keyakinan), recall per
+  pita ukuran, pembagian menurut lokasi (tanpa kebocoran antar frame), penulisan label guru, urutan langkah dan argumen ke
+  pelatih, dan penolakan footage yang tidak lengkap.
 - `test_zone.py`: zona otomatis: perataan mask, jadwal pembaruan, ditunda saat ada kendaraan, dilepas setelah beberapa
   kali tak terlihat, dan tidak diterbitkan ulang untuk perubahan kecil.
 - `test_engine.py`: mesin dengan detektor berskrip: parkir, naik trotoar, kendaraan di luar zona, getar kotak, deteksi
   yang terlewat sebentar, kendaraan yang pergi, ukuran minimum, dan pengaturan yang diteruskan ke detektor.
 - `test_cameras.py` dan `test_store.py`: kamera perangkat, pendaftaran, pemulihan setelah restart (termasuk setelan
-  versi lama), validasi frame, status model, usulan zona, penyimpanan kejadian, dan pelacak lama kejadian.
+  versi lama), validasi frame, status model, usulan zona, penyimpanan kejadian, pelacak lama kejadian, dan pemakaian ulang slot
+  perangkat (hanya yang kosong, tua, dan tidak dipakai pemilik yang boleh tergusur), pembersihan sisa sesi lama, dan
+  `--max-devices`.
 - `test_access.py` dan `test_isolation.py`: aturan peran (sambungan lokal sungguhan, header proxy, Host, DNS rebinding,
   IP penanda) dan pemisahan data di setiap jalur API: perangkat A tidak bisa membaca, mengubah, atau menghapus milik B,
-  tamu tanpa perangkat tidak melihat apa pun, pusat melihat semuanya, dan IP tidak pernah sampai ke perangkat.
+  tamu tanpa perangkat tidak melihat apa pun, pusat melihat semuanya, dan IP tidak pernah sampai ke perangkat; juga
+  riwayat IP (satu per IP, dibatasi lima, berkas yang diedit tangan disaring) dan keterangan perangkat.
 - `test_qr.py`: pembuat QR dibaca dekoder QR OpenCV, dan semua panjang teks dibaca balik oleh pembaca mandiri yang
   memeriksa syndrome Reed-Solomon tiap blok.
 - `test_hp.py`: tunnel dengan `cloudflared` tiruan (alamat dari log, gagal, putus, batas waktu), `--hp` dari ujung ke
@@ -274,12 +359,17 @@ dan detektor diganti tiruan (`tests/support.py`).
   aneh), keamanan masukan, sertifikat HTTPS, dan cookie `Secure`.
 - `test_laporan.py`: agregasi laporan dengan data buatan (batas tengah malam, zona waktu, jam puncak, lama yang belum
   terukur, keadaan kosong).
+- `test_ui_nama.py`: nama dan keterangan otomatis (iPhone, iPad, Android dengan dan tanpa Client Hints, desktop, nilai
+  berbahaya), pendaftaran dari Chrome yang menyamar sebagai iPhone, nama buatan pemilik yang bertahan, serta tampilan nama,
+  IP, dan riwayat IP di Setelan dan `/hp` sebagai teks.
 - `test_ui_pantau.py`: antarmuka di Chrome lewat Playwright dengan kamera tiruan (kanvas yang menggambar jalan dan
   kendaraan): kamera menyala sendiri, zona ditemukan tanpa menandai apa pun, zona manual dan kembali ke otomatis, status
   mencari trotoar, alur sampai parkir terdeteksi dan lamanya masuk
   Laporan, model memuat atau galat, izin kamera ditolak, konteks tidak aman, tab kedua, jalur HTTPS, grafik, tata letak
   HP dan desktop, 12 ukuran layar dari 320 px sampai 2560 px (tanpa gulir mendatar, menu tidak menutupi isi, teks tidak
-  keluar dari tombol), bahan kaca, serta hasil cetak PDF. Tes ini dilewati otomatis bila Playwright atau Chrome tidak terpasang.
+  keluar dari tombol), bahan kaca, tutup kamera (semua aliran berhenti, tidak ada gambar terkirim, bertahan setelah muat ulang,
+  ditutup dari pusat, kartu muat di kotak bidik), sambungan ditolak (perangkat penuh, kunci salah: alasan tampil dan
+  kamera mati) atau terganggu sementara (alasan tampil, tersambung sendiri, permintaan yang menggantung diputus), serta hasil cetak PDF. Tes ini dilewati otomatis bila Playwright atau Chrome tidak terpasang.
 
 ## Privasi
 
@@ -292,6 +382,21 @@ Foto bukti memuat kendaraan dan orang di sekitarnya, jadi atur `--retention-days
 arahkan kamera ke area yang tidak boleh direkam. Tanpa `--lan` atau `--https`, server hanya menerima koneksi dari komputer itu
 sendiri; dengan tunnel (`--hp`) server tetap hanya di komputer itu dan siapa pun yang memegang tautan berkunci bisa
 masuk lewat tunnel, jadi jangan bagikan kode QR atau tautannya. Folder `data/` dari versi lama aplikasi tidak dipakai lagi dan aman dihapus.
+
+### Tutup kamera
+
+Tombol **Tutup kamera** di layar Pantau mematikan kamera sepenuhnya, berbeda dari **Jeda** yang hanya berhenti mencatat
+sementara kamera dan pengiriman gambar tetap berjalan. Selama ditutup:
+
+- aliran kamera dimatikan seketika (lampu kamera padam) dan halaman tidak mengirim gambar apa pun;
+- server menolak frame dengan `409` tanpa membaca isinya, dan gambar terakhir yang tersimpan di memori dibuang;
+- status perangkat menjadi **Ditutup**, juga di pusat (Setelan, Perangkat lain);
+- kamera tetap tertutup setelah halaman dimuat ulang, aplikasi dibuka lagi, atau server dimulai ulang, sampai pemilik menekan
+  **Buka kamera**. Nilai yang meragukan dibaca sebagai tertutup.
+
+Pusat juga bisa menutup kamera perangkat lain lewat API (`closed: true`); perangkat itu mematikan kameranya pada gambar
+berikutnya dan tetap tertutup. Hanya perangkat itu sendiri yang menyalakan kameranya lagi, dengan menekan Buka kamera.
+Kejadian dan foto bukti yang sudah tercatat tidak ikut terhapus; hapus lewat halaman Kejadian bila perlu.
 
 ### Pusat dan perangkat
 

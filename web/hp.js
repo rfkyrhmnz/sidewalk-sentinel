@@ -1,7 +1,7 @@
 // Halaman /hp: kode QR untuk menyambungkan HP. Server memberi tautan berkunci (alamat tunnel atau Wi-Fi) dan gambar QR-nya;
 // halaman ini hanya menampilkannya dan memberi tahu kapan HP sudah tersambung.
 import { getJSON } from './api.js';
-import { $id, setText } from './core.js';
+import { $id, ipLabel, setText } from './core.js';
 
 const qrEl = $id('qr');
 const statusEl = $id('status');
@@ -28,7 +28,7 @@ function draw(data) {
 }
 
 function names(devices) {
-  return devices.map((d) => d.name).join(', ');
+  return devices.map((d) => (d.ip ? `${d.name} · ${ipLabel(d.ip)}` : d.name)).join('; ');
 }
 
 async function poll() {

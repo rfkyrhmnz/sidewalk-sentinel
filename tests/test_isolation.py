@@ -24,8 +24,8 @@ NOT_FOUND = {"error": "perangkat tidak ditemukan"}
 class Remote:
     """HP yang masuk lewat tunnel: loopback + Host tunnel + Cf-Connecting-Ip, dengan toples cookie sendiri."""
 
-    def __init__(self, port: int, ip: str, key: str | None = None, name: str = "Ponsel"):
-        self.c, self.ip, self.key, self.name = Client(port), ip, key or new_key(), name
+    def __init__(self, port: int, ip: str, key: str | None = None, name: str = "Ponsel", detail: str = ""):
+        self.c, self.ip, self.key, self.name, self.detail = Client(port), ip, key or new_key(), name, detail
         self.jar: dict[str, str] = {}
         self.cam: dict | None = None
 
@@ -45,7 +45,7 @@ class Remote:
             return resp.status, data
 
     def register(self) -> dict:
-        st, d = self.req("POST", "/api/device", {"key": self.key, "name": self.name})
+        st, d = self.req("POST", "/api/device", {"key": self.key, "name": self.name, **({"detail": self.detail} if self.detail else {})})
         assert st in (200, 201), d
         self.cam = d
         return d
@@ -180,7 +180,7 @@ def test_ip_tidak_pernah_terlihat_oleh_perangkat_termasuk_miliknya_sendiri_dan_m
     app, center, a, b, *_ = dua
     for payload in (a.req("GET", "/api/cams")[1], a.req("GET", f"/api/cams/{a.id}")[1], a.cam,
                     a.req("POST", f"/api/cams/{a.id}", {"name": "Ayu Baru"})[1]):
-        assert '"ip"' not in text(payload) and '"ip_since"' not in text(payload)
+        assert '"ip"' not in text(payload) and '"ip_since"' not in text(payload) and '"ip_history"' not in text(payload)
         assert "203.0.113.7" not in text(payload) and "198.51.100.9" not in text(payload)
 
 
@@ -326,3 +326,193 @@ def test_ip_tersimpan_di_disk_dipulihkan_dan_berkas_yang_diedit_tangan_dibersihk
         assert m3.get(cam.spec.id).spec.ip == "" and m3.get(cam.spec.id).spec.ip_since == ""
     finally:
         m3.shutdown()
+
+
+def test_menutup_kamera_hanya_untuk_perangkat_sendiri_dan_terlihat_di_pusat(dua):
+    app, center, a, b, *_ = dua
+    st, d = a.req("POST", f"/api/cams/{a.id}", {"closed": True})
+    assert st == 200 and d["closed"] is True
+    assert a.req("POST", f"/api/cams/{b.id}", {"closed": True}) == (404, NOT_FOUND), "kamera orang lain tidak bisa ditutup"
+    st, d = center.req("GET", "/api/cams")
+    assert {c["name"]: c["closed"] for c in d["cams"]} == {"Ponsel Ayu": True, "Ponsel Budi": False}
+    st, d = b.req("GET", "/api/cams")
+    assert [(c["name"], c["closed"]) for c in d["cams"]] == [("Ponsel Budi", False)], "B hanya melihat dirinya sendiri"
+    assert a.req("POST", f"/api/cams/{a.id}", {"closed": False})[1]["closed"] is False
+
+
+# ===================================================================== riwayat IP dan keterangan perangkat
+def _manager(path):
+    mgr = CameraManager(path, detector=ColorDetector())
+    mgr.start()
+    return mgr
+
+
+def test_ip_lama_diingat_terbaru_dulu_satu_per_ip_dan_dibatasi_lima(tmp_path):
+    mgr = _manager(tmp_path)
+    try:
+        cam, _ = mgr.register(new_key(), "Gerbang")
+        mgr.note_ip(cam, "203.0.113.1")
+        assert cam.spec.ip_history == [], "IP pertama belum punya riwayat"
+        first_since = cam.spec.ip_since
+        mgr.note_ip(cam, "203.0.113.2")
+        (h,) = cam.spec.ip_history
+        assert h["ip"] == "203.0.113.1" and h["since"] == first_since and h["until"] == cam.spec.ip_since, h
+        mgr.note_ip(cam, "203.0.113.1")                          # kembali ke IP lama: ia jadi IP sekarang, bukan lagi riwayat
+        assert cam.spec.ip == "203.0.113.1" and [x["ip"] for x in cam.spec.ip_history] == ["203.0.113.2"]
+        for n in range(10, 18):
+            mgr.note_ip(cam, f"198.51.100.{n}")
+        ips = [x["ip"] for x in cam.spec.ip_history]
+        assert cam.spec.ip == "198.51.100.17" and len(ips) == 5 and len(set(ips)) == 5, ips
+        assert ips == [f"198.51.100.{n}" for n in (16, 15, 14, 13, 12)], "terbaru dulu, yang terlama terbuang"
+        assert "198.51.100.17" not in ips and "203.0.113.2" not in ips
+    finally:
+        mgr.shutdown()
+
+
+def test_riwayat_ip_tidak_menulis_disk_bila_ip_sama_dan_tersimpan_saat_berubah(tmp_path):
+    mgr = _manager(tmp_path)
+    try:
+        cam, _ = mgr.register(new_key(), "Gerbang")
+        saves = []
+        real = mgr._save
+        mgr._save = lambda: (saves.append(1), real())[1]
+        mgr.note_ip(cam, "203.0.113.1")
+        mgr.note_ip(cam, "203.0.113.1")
+        mgr.note_ip(cam, "203.0.113.2")
+        assert len(saves) == 2, "hanya perubahan yang ditulis"
+        want = [dict(x) for x in cam.spec.ip_history]
+    finally:
+        mgr.shutdown()
+    again = _manager(tmp_path)
+    try:
+        spec = again.get(cam.spec.id).spec
+        assert spec.ip == "203.0.113.2" and spec.ip_history == want and want[0]["ip"] == "203.0.113.1"
+    finally:
+        again.shutdown()
+
+
+def test_riwayat_ip_dan_keterangan_dari_berkas_yang_diedit_tangan_disaring(tmp_path):
+    mgr = _manager(tmp_path)
+    cam, _ = mgr.register(new_key(), "Gerbang", "iPhone · Safari")
+    mgr.note_ip(cam, "203.0.113.1")
+    mgr.shutdown()
+    path = tmp_path / "devices.json"
+    items = json.loads(path.read_text(encoding="utf-8"))
+    good = [{"ip": f"198.51.100.{n}", "since": "2026-11-01T10:00:00", "until": "2026-11-02T10:00:00"} for n in range(1, 9)]
+    items[0]["ip_history"] = ["x", 5, None, {"ip": "<script>alert(1)</script>"}, {"ip": 7}, {"ip": "198.51.100.1", "since": 5, "until": []},
+                              {"ip": "198.51.100.1"}, *good]
+    items[0]["detail"] = "a" * 500
+    path.write_text(json.dumps(items), encoding="utf-8")
+    m = _manager(tmp_path)
+    try:
+        spec = m.get(cam.spec.id).spec
+        ips = [h["ip"] for h in spec.ip_history]
+        assert ips == [f"198.51.100.{n}" for n in range(1, 6)], "hanya IP sah, satu per IP, paling banyak lima"
+        assert spec.ip_history[0] == {"ip": "198.51.100.1", "since": "", "until": ""}, "waktu yang bukan teks dikosongkan"
+        assert len(spec.detail) == 120
+    finally:
+        m.shutdown()
+    for bad_history, bad_detail in (("oops", 12), (12, {"a": 1}), ({"ip": "198.51.100.1"}, ["x"]), (None, None)):
+        items[0]["ip_history"], items[0]["detail"] = bad_history, bad_detail
+        path.write_text(json.dumps(items), encoding="utf-8")
+        m = _manager(tmp_path)
+        try:
+            spec = m.get(cam.spec.id).spec
+            assert spec.ip_history == [] and spec.detail == "", (bad_history, bad_detail)
+        finally:
+            m.shutdown()
+
+
+@pytest.mark.parametrize("raw,clean", [
+    ("iPhone 12 Pro · Safari · 390×844", "iPhone 12 Pro · Safari · 390×844"),
+    ("  banyak   spasi\t dan\ntab\x00kontrol  ", "banyak spasi dan tab kontrol"),
+    ("<img src=x onerror=alert(1)>", "<img src=x onerror=alert(1)>"),          # disimpan apa adanya; tampilan memakai textContent
+    ("x" * 300, "x" * 120),
+    ("", ""), (None, ""), (123, ""), (["a"], ""), ({"a": 1}, ""),
+])
+def test_keterangan_perangkat_dibersihkan_sebelum_disimpan(tmp_path, raw, clean):
+    mgr = _manager(tmp_path)
+    try:
+        cam, _ = mgr.register(new_key(), "Gerbang", raw)
+        assert cam.spec.detail == clean
+    finally:
+        mgr.shutdown()
+
+
+def test_keterangan_diperbarui_saat_perangkat_kembali_tanpa_mengubah_nama_buatan_pemilik(dua):
+    app, center, a, b, *_ = dua
+    r = Remote(app.port, "192.0.2.10", name="iPhone", detail="Kemungkinan iPhone 12 Pro · Safari · 390×844")
+    r.register()
+    row = {c["name"]: c for c in center.req("GET", "/api/cams")[1]["cams"]}["iPhone"]
+    assert row["detail"] == "Kemungkinan iPhone 12 Pro · Safari · 390×844" and r.cam["detail"] == row["detail"], "perangkat melihat keterangannya sendiri"
+    assert r.req("POST", f"/api/cams/{r.id}", {"name": "iPhone 12 Pro"})[1]["name"] == "iPhone 12 Pro"
+    r.name, r.detail = "iPhone", "Kemungkinan iPhone 12 Pro · Chrome · 390×844"
+    again = r.register()
+    assert again["id"] == r.id and again["name"] == "iPhone 12 Pro", "nama yang diganti pemilik tidak ditimpa tebakan otomatis"
+    assert again["detail"] == "Kemungkinan iPhone 12 Pro · Chrome · 390×844"
+    r.detail = ""
+    assert r.register()["detail"] == "Kemungkinan iPhone 12 Pro · Chrome · 390×844", "keterangan kosong tidak menghapus yang ada"
+    assert r.req("POST", f"/api/cams/{r.id}", {"detail": "dipalsukan"})[1]["detail"] != "dipalsukan", "keterangan bukan setelan yang bisa diubah klien"
+
+
+def test_ip_dan_riwayatnya_hanya_untuk_pusat_dan_pusat_melihat_riwayat_ip_yang_berganti(dua):
+    app, center, a, b, *_ = dua
+    for ip in ("192.0.2.77", "192.0.2.78"):
+        a.ip = ip
+        a.register()
+    row = {c["name"]: c for c in center.req("GET", "/api/cams")[1]["cams"]}["Ponsel Ayu"]
+    assert row["ip"] == "192.0.2.78" and [h["ip"] for h in row["ip_history"]] == ["192.0.2.77", "203.0.113.7"]
+    assert center.req("GET", f"/api/cams/{a.id}")[1]["ip_history"] == row["ip_history"]
+    for payload in (a.req("GET", "/api/cams")[1], a.req("GET", f"/api/cams/{a.id}")[1], a.register()):
+        assert "ip_history" not in text(payload) and "192.0.2.77" not in text(payload) and "203.0.113.7" not in text(payload)
+
+
+def test_panel_sambungan_hp_menampilkan_nama_ip_dan_keterangan_hanya_untuk_pusat(srv):
+    app, center = srv
+    app.set_connect(mode="tunnel", state="siap", url="https://x.trycloudflare.com/?k=RAHASIA", message="")
+    r = Remote(app.port, "203.0.113.7", name="iPhone", detail="Kemungkinan iPhone 12 Pro · Safari · 390×844")
+    r.register()
+    assert r.req("POST", f"/api/cams/{r.id}/frame", JPG, {"Content-Type": "image/jpeg"})[0] == 200
+    deadline = threading.Event()
+    for _ in range(100):
+        devices = center.req("GET", "/api/connect")[1]["devices"]
+        if devices:
+            break
+        deadline.wait(0.1)
+    assert devices == [{"name": "iPhone", "status": devices[0]["status"], "ip": "203.0.113.7",
+                        "detail": "Kemungkinan iPhone 12 Pro · Safari · 390×844"}], devices
+    assert r.req("GET", "/api/connect")[0] == 403
+
+
+def test_ip_yang_sedang_dipakai_tidak_pernah_ikut_riwayat_walau_berkas_diedit_tangan(tmp_path):
+    mgr = _manager(tmp_path)
+    cam, _ = mgr.register(new_key(), "Gerbang")
+    mgr.note_ip(cam, "203.0.113.1")
+    mgr.shutdown()
+    path = tmp_path / "devices.json"
+    items = json.loads(path.read_text(encoding="utf-8"))
+    items[0]["ip_history"] = [{"ip": "203.0.113.1", "since": "", "until": ""}, {"ip": "203.0.113.5", "since": "", "until": ""}]
+    path.write_text(json.dumps(items), encoding="utf-8")
+    m = _manager(tmp_path)
+    try:
+        spec = m.get(cam.spec.id).spec
+        assert spec.ip == "203.0.113.1" and [h["ip"] for h in spec.ip_history] == ["203.0.113.5"]
+        m.note_ip(m.get(cam.spec.id), "203.0.113.9")
+        now_spec = m.get(cam.spec.id).spec                       # note_ip mengganti objek spesifikasi dengan salinan baru
+        assert now_spec.ip == "203.0.113.9" and [h["ip"] for h in now_spec.ip_history] == ["203.0.113.1", "203.0.113.5"]
+    finally:
+        m.shutdown()
+
+
+def test_keterangan_yang_diperbarui_saat_perangkat_kembali_tersimpan_di_disk(tmp_path):
+    mgr = _manager(tmp_path)
+    try:
+        cam, _ = mgr.register(new_key(), "iPhone", "Safari · layar 390×844")
+        mgr.note_detail(cam, "Kemungkinan iPhone 12 / 12 Pro · Safari · layar 390×844")
+    finally:
+        mgr.shutdown()
+    again = _manager(tmp_path)
+    try:
+        assert again.get(cam.spec.id).spec.detail == "Kemungkinan iPhone 12 / 12 Pro · Safari · layar 390×844"
+    finally:
+        again.shutdown()
