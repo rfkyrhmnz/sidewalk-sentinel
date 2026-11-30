@@ -129,6 +129,21 @@ Skrip memakai detektor dan penyiapan gambar yang sama dengan aplikasi, mencoba e
 tiga ukuran masukan (640, 960, 1280), menghitung kotak pada keyakinan 0,30 (bawaan), 0,15, dan 0,05, lalu menulis
 kesimpulan dan menyimpan gambar berkotak dari kombinasi terbaik. Ia tidak mengubah apa pun di aplikasi.
 
+### Melatih model dengan footage sendiri
+
+Setelah penyebabnya jelas dan setelan (model, ukuran masukan) sudah dicoba, model bisa dilatih lanjut dengan footage
+lapangan. Langkah dari nol, perintah, dan cara membaca hasilnya ada di [`latih/TUTOR.md`](latih/TUTOR.md); ringkasnya:
+
+```powershell
+python latih\latih_otomatis.py --hanya-label     # model besar melabeli footage, Anda tinjau dan koreksi
+python latih\latih_otomatis.py --label latih\footage\label    # latih dari label koreksi, lalu ukur sebelum dan sesudah
+python main.py --weights latih\hasil\latih\murid\weights\best.pt
+```
+
+Footage dan hasil latihan disimpan di `latih\footage` dan `latih\hasil`, yang tidak ikut git karena memuat wajah dan plat
+nomor. Dengan footage sekecil beberapa puluh gambar, model hanya membaik di lokasi yang mirip; yang menentukan adalah
+variasi lokasi, cahaya, dan jarak, bukan jumlah epoch.
+
 ## Cara memakai
 
 1. **Pantau**: kamera menyala sendiri dan zona trotoar dicari otomatis. Selama trotoar belum terlihat, status
@@ -289,6 +304,8 @@ web/                        aplikasi web (PWA): index.html, app.css, app.js (ker
                             api.js, core.js, sw.js, manifest, ikon
 tools/make_icons.py         membuat ikon PNG dari desain SVG
 tools/uji_deteksi.py        mengukur apa yang dilihat YOLO pada foto atau video (putar, ukuran masukan, ambang)
+latih/                      latih_otomatis.py (label, bagi menurut lokasi, latih, ukur), ukur.py (recall per ukuran
+                            kotak, lokasi, kondisi), bagi.py, kelas_coco.txt, TUTOR.md; footage/ dan hasil/ lokal saja
 tests/                      pytest
 ```
 
@@ -306,6 +323,9 @@ dan detektor diganti tiruan (`tests/support.py`).
   pemuatan model (memuat, galat, coba lagi), dan usulan zona dari keluaran model trotoar tiruan.
 - `test_uji_deteksi.py`: alat diagnosis deteksi dengan detektor tiruan yang perilakunya diketahui (hanya terlihat bila
   tegak, hanya pada ukuran besar, ragu, nyaris pasti salah): putaran, penyiapan, hitungan per ambang, kesimpulan, berkas.
+- `test_latih.py`: alat latih dengan detektor dan pelatih tiruan: pencocokan kotak (batas IoU, urutan keyakinan), recall per
+  pita ukuran, pembagian menurut lokasi (tanpa kebocoran antar frame), penulisan label guru, urutan langkah dan argumen ke
+  pelatih, dan penolakan footage yang tidak lengkap.
 - `test_zone.py`: zona otomatis: perataan mask, jadwal pembaruan, ditunda saat ada kendaraan, dilepas setelah beberapa
   kali tak terlihat, dan tidak diterbitkan ulang untuk perubahan kecil.
 - `test_engine.py`: mesin dengan detektor berskrip: parkir, naik trotoar, kendaraan di luar zona, getar kotak, deteksi
