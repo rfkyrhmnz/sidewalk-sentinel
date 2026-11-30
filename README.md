@@ -58,7 +58,7 @@ pemindai QR di iPhone dan Safari menyimpan cookie secara terpisah, jadi bila ala
 alamatnya yang ikut. Selama alamatnya lengkap, browser mana pun yang membukanya langsung masuk. Akibatnya kunci terlihat
 di bilah alamat dan riwayat HP: jangan bagikan tangkapan layarnya, dan jangan menyalin alamat itu ke tempat lain.
 Setiap browser yang dipakai terdaftar sebagai perangkat sendiri, jadi pindah browser menambah satu perangkat di Setelan
-(hapus yang lama di sana). Alamat tunnel berganti tiap `--hp` dijalankan, dan tiap alamat dihitung sebagai browser baru.
+(hapus yang lama di sana). Alamat tunnel berganti tiap `--hp` dijalankan, dan tiap alamat dihitung sebagai browser baru (`--tetap` tidak berganti).
 Nama perangkat terisi otomatis saat pertama mendaftar, dari yang bisa dibaca peramban. Chrome di Android menyebut
 modelnya (misalnya "Samsung SM-A546E"). Safari di iPhone tidak pernah menyebut model, jadi namanya "iPhone" dan kolom
 keterangan memuat daftar KEMUNGKINAN dari ukuran layar (390×844 bisa iPhone 12, 12 Pro, 13, 13 Pro, 14, atau 16e). Ketik
@@ -92,6 +92,67 @@ peringatan sertifikat sekali (sertifikat dibuat otomatis dan ditandatangani send
 
 Jalur Wi-Fi yang sama bisa dipanggil langsung dengan `python main.py --https`; tautannya dicetak di terminal tanpa kode QR.
 Di HP, taruh di dudukan dan colok ke pengisi daya: layar harus tetap menyala agar kamera tidak berhenti.
+
+### Jalan 24 jam dengan alamat tetap
+
+```powershell
+python main.py --tetap
+```
+
+`--hp` membuat alamat acak yang hilang saat server berhenti, jadi tiap dijalankan ulang HP harus memindai kode baru.
+`--tetap` memakai **Tailscale Funnel** (gratis, tanpa domain) untuk alamat `https://<nama-laptop>.<jaringan>.ts.net` yang
+tidak berganti. Bedanya dengan `--hp`:
+
+- Kunci tautan disimpan di `data\kunci_akses.txt`, jadi kode QR yang sama tetap berlaku setelah server dijalankan ulang.
+  Perangkat yang sudah terdaftar juga dikenali lagi (cookie yang sama dan `data\devices.json`), jadi HP yang pernah dibuka
+  cukup membuka alamatnya lagi, tanpa memindai.
+- Laptop server dibuka tanpa kunci di `http://localhost:8000/`, dan `http://localhost:8000/hp` menampilkan kode QR. Yang
+  dihitung hanya sambungan lokal sungguhan; lewat Funnel selalu ada header proxy dan nama host publik, jadi tidak lolos.
+  Dengan `--alamat-publik` (proxy buatan sendiri, yang mungkin menulis ulang `Host` menjadi `localhost`), laptop pun wajib
+  memakai kunci: `http://localhost:8000/?k=<isi data\kunci_akses.txt>`.
+- Server hanya mendengar di `127.0.0.1`; hanya proses Tailscale di laptop yang meneruskan lalu lintas ke sana.
+- Tidak berjalan bersama `--hp`, `--lan`, atau `--https`.
+
+Persiapan sekali:
+
+1. `winget install --id Tailscale.Tailscale`, buka aplikasinya, dan masuk dengan akun (paket gratis cukup).
+2. Jalankan `python main.py --tetap`. Pada percobaan pertama Tailscale bisa meminta persetujuan Funnel dan HTTPS di akun
+   Anda: terminal dan halaman `/hp` menampilkan tautan `login.tailscale.com`. Buka, setujui, dan server mencoba lagi sendiri
+   tiap beberapa detik tanpa dijalankan ulang. Bila alamatnya tidak terbaca otomatis, jalankan `tailscale funnel status` dan
+   beri alamatnya lewat `--alamat-publik https://....ts.net`.
+
+Agar jalan sendiri tanpa membuka terminal:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\pasang_24jam.ps1 -Mulai
+```
+
+Skrip itu membuat tugas **SidewalkSentinel** di Penjadwal Tugas Windows (jalan setiap Anda masuk ke akun, juga di baterai,
+tanpa batas waktu) yang menjalankan `python main.py --tetap --jaga`. `--jaga` menjalankan server di bawah penjaga yang
+memulainya lagi bila berhenti (jeda 5 detik, membesar sampai 2 menit bila terus gagal) dan menulis keluarannya ke
+`data\log\server.log`. Skrip juga mengatur laptop agar tidak tidur dan tidak hibernasi saat tersambung ke pengisi daya, dan
+menutup layar tidak menidurkannya (`-LewatiDaya` untuk melewatkan bagian itu). Lepas dengan `-Hapus`. Bila Funnel diubah
+atau di-reset di Tailscale, mulai ulang tugasnya.
+
+Hal yang perlu diketahui:
+
+- **Mulainya saat masuk akun Windows, bukan saat laptop menyala.** Sesudah listrik padam, laptop berhenti di layar masuk
+  sampai Anda masuk. Menghindarinya butuh masuk otomatis Windows (`netplwiz`), dengan konsekuensi siapa pun yang menyalakan
+  laptop langsung masuk ke akun Anda.
+- **Alamat Funnel terbuka ke internet.** Siapa pun yang mengetahui alamatnya bisa sampai ke halaman "Akses ditolak", dan
+  nama `ts.net` tercatat di log sertifikat publik, jadi namanya bisa ditemukan. Yang melindungi adalah kunci 96 bit di
+  tautan. Siapa pun yang memegang tautan atau kode QR bisa membuka kamera Anda: jangan dibagikan. Mencabutnya: hentikan
+  tugas (`Stop-ScheduledTask -TaskName SidewalkSentinel`), hapus `data\kunci_akses.txt`, mulai tugas lagi, lalu pindai kode
+  baru di `/hp` (atau, dengan tugas dihentikan, jalankan `python main.py --tetap --kunci-baru` di terminal).
+- **Pemakaian data besar.** Tiap HP mengirim sampai 5 gambar per detik. Pada 101 contoh gambar 640 px dari footage Anda
+  ukurannya rata-rata 150 KB, jadi bila 5 fps tercapai itu sekitar 6 Mbit/s per HP, kira-kira 65 GB per hari. Gambar asli
+  dari kamera HP kemungkinan lebih kecil, tetapi belum diukur. Akibatnya: HP harus di Wi-Fi (data seluler habis dalam
+  hitungan jam), jaringan rumah harus kuat mengirim sebesar itu per HP (lalu laptop menerima sebesar itu lagi, karena
+  lalu lintasnya berputar lewat Tailscale), dan dokumentasi Tailscale menyebut Funnel punya batas bandwidth yang tidak bisa
+  diatur tanpa menyebut angkanya, jadi belum diketahui apakah beberapa HP sekaligus akan dibatasi.
+- **Kamera tetap hanya hidup selama halaman terbuka di layar HP**, dan HP harus dicolok pengisi daya (lihat Batasan). Yang
+  menjadi 24 jam adalah servernya, bukan HP-nya: bila HP terkunci atau halaman tertutup, buka alamat yang sama lagi.
+- Belum diuji pada Windows, Tailscale, atau HP sungguhan; lihat Batasan.
 
 ### Model sendiri
 
@@ -239,6 +300,13 @@ lisensi yang sama, atau memakai lisensi Enterprise dari Ultralytics. Bobot hasil
   dua kali.
 - Jalur HTTPS baru diuji pada Chrome di Linux dengan kamera tiruan, belum pada HP sungguhan. Pemberitahuan hanya
   muncul selama halaman terbuka; notifikasi saat aplikasi tertutup belum ada.
+- **`--tetap` belum pernah dijalankan dengan Tailscale sungguhan, dan `tools\pasang_24jam.ps1` belum pernah dijalankan di
+  Windows.** Yang teruji: pembacaan alamat dari keluaran perintah tiruan, kunci yang bertahan, pemisahan laptop dari
+  lalu lintas Funnel, penjaga dengan proses Python sungguhan. Yang belum: teks keluaran dan pesan galat Tailscale
+  sungguhan (pembacaan alamat bertumpu pada pola `https://....ts.net`), header yang dipasang Funnel (ada di dokumentasi
+  dan kode sumber Tailscale yang saya baca, bukan hasil percobaan), perintah Penjadwal Tugas dan `powercfg`, apakah
+  pemberhentian tugas juga menghentikan proses anaknya, dan batas bandwidth Funnel. Alamat IP HP yang tampil di pusat
+  hanya penanda dan bisa kosong bila Funnel tidak mengirim `X-Forwarded-For`.
 
 ## Tampilan
 
@@ -303,14 +371,16 @@ models/trotoar.pt           model segmentasi trotoar (YOLO11n-seg) untuk zona ot
 sidewalk_sentinel/          detector (YOLO kendaraan, model trotoar, mask ke poligon); engine (kotak -> pelacak ->
                             keputusan); zone (zona trotoar otomatis); config, features, tracker, decision, render;
                             cameras (kamera perangkat, manajer); store (kejadian, lama kejadian); report (laporan);
-                            server; access (peran pusat atau perangkat, IP penanda); tls (sertifikat untuk jalur Wi-Fi);
-                            tunnel (cloudflared); qr (pembuat kode QR tanpa pustaka luar); util
+                            server; access (peran pusat atau perangkat, IP penanda, kunci tersimpan); tls (sertifikat
+                            untuk jalur Wi-Fi); tunnel (cloudflared); tailscale (alamat tetap lewat Funnel); jaga
+                            (penjaga yang memulai ulang server); qr (pembuat kode QR tanpa pustaka luar); util
 web/                        aplikasi web (PWA): index.html, app.css, app.js (kerangka dan navigasi), device.js (kamera),
                             pantau.js (layar pantau), overlay.js (zona dan kotak deteksi), views.js (Kejadian, Laporan,
                             Setelan), laporan.js (grafik dan ringkasan), hp.html dan hp.js (halaman kode QR),
                             api.js, core.js, sw.js, manifest, ikon
 tools/make_icons.py         membuat ikon PNG dari desain SVG
 tools/uji_deteksi.py        mengukur apa yang dilihat YOLO pada foto atau video (putar, ukuran masukan, ambang)
+tools/pasang_24jam.ps1      memasang tugas Windows yang menjalankan server otomatis dan mengatur laptop tidak tidur
 latih/                      latih_otomatis.py (label, bagi menurut lokasi, latih, ukur), ukur.py (recall per ukuran
                             kotak, lokasi, kondisi), bagi.py, kelas_coco.txt, TUTOR.md; footage/ dan hasil/ lokal saja
 models/kendaraan.pt         (opsional, tidak ikut git) hasil latihan sendiri; dipakai otomatis bila ada
@@ -353,6 +423,10 @@ dan detektor diganti tiruan (`tests/support.py`).
 - `test_hp.py`: tunnel dengan `cloudflared` tiruan (alamat dari log, gagal, putus, batas waktu), `--hp` dari ujung ke
   ujung (server hanya di laptop, berkunci, kode QR terminal terbaca kembali menjadi tautan, cadangan jalur Wi-Fi), dan
   API `/api/connect`.
+- `test_tetap.py`: `--tetap` dengan Tailscale tiruan (alamat dari keluaran, persetujuan yang sembuh sendiri, belum terpasang,
+  alamat publik sendiri), kunci yang bertahan dan berkas rusak, laptop tanpa kunci tetapi sambungan lewat Funnel tetap
+  ditolak (tiap lapisan diuji sendirian), IP dari `X-Forwarded-For`, dan penjaga (jeda membesar dan dibatasi, Ctrl+C,
+  proses anak sungguhan dengan log UTF-8).
 - `test_ui_hp.py`: halaman `/hp` di Chrome; kode QR di layar dibaca kembali dari tangkapan layar dan harus sama dengan
   tautan berkunci.
 - `test_server.py` dan `test_tls.py`: API, kunci LAN (termasuk pindah browser hanya dengan alamat, dan kunci berisi karakter
@@ -429,6 +503,12 @@ Batas yang perlu diketahui:
 - Laptop yang membuka aplikasi lewat alamat LAN-nya sendiri (bukan `localhost`) dihitung sebagai perangkat biasa.
 - Nama perangkat harus unik, sehingga mengganti nama menjadi nama perangkat lain ditolak: itu membocorkan bahwa nama
   tersebut ada. Isi datanya tetap tertutup.
+- Dengan `--tetap`, peramban di laptop masuk tanpa kunci (karena servernya berjalan tanpa terminal yang menampilkan tautan),
+  dan itu memakai aturan pusat yang sama. Karena itu risikonya sama dengan poin di bawah, tetapi lebih besar: bila
+  proxy menulis ulang `Host` menjadi `localhost` dan membuang header, bukan hanya peran pusat yang terbuka, kunci tautan pun
+  tidak lagi diminta. Untuk Tailscale Funnel, kode sumbernya meneruskan `Host` asli dan selalu memasang `X-Forwarded-Host`
+  (dibaca dari kode, belum dicoba), dan tes memastikan setiap lapisan menolak sendirian. Untuk `--alamat-publik` yang tidak
+  diketahui perilakunya, pintu tanpa kunci itu ditutup.
 - Aturan pusat bergantung pada `cloudflared` yang meneruskan header `Host` asli dan menambahkan header `Cf-*`. Perilaku
   itu belum diuji dengan tunnel Cloudflare sungguhan di sini (uji memakai peminta tiruan dengan header yang sama). Bila
   tunnel lain menulis ulang `Host` menjadi `localhost` dan membuang semua header, sambungannya akan dianggap pusat.

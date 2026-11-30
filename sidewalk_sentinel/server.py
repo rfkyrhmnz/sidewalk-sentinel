@@ -9,6 +9,10 @@ peramban di mesin server ini, melihat semua perangkat. Aturannya ada di ``access
 Mode HP (``--hp``): satu perintah untuk memakai HP sebagai kamera. Bila cloudflared terpasang, server tetap hanya
 di laptop (127.0.0.1) dan sebuah tunnel Cloudflare memberi alamat https publik; bila tidak, server berjalan di
 LAN dengan HTTPS. Alamat HP berkunci itu ditampilkan sebagai kode QR di terminal dan di halaman ``/hp``.
+
+Mode alamat tetap (``--tetap``): untuk server yang jalan terus tanpa dilihat. Alamat https publik dari Tailscale Funnel tidak
+berganti, kunci tautan disimpan di berkas (kode QR yang sama berlaku setelah dijalankan ulang), dan peramban di laptop
+masuk tanpa kunci karena tidak ada terminal yang menampilkan tautannya (hanya bila proxy-nya Funnel, lihat ``serve``).
 """
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__
-from . import access, qr, tls, tunnel
+from . import access, qr, tailscale, tls, tunnel
 from .cameras import DEFAULT_MAX_DEVICES, CameraClosed, CameraManager
 from .detector import (DEFAULT_SIDEWALK, DEFAULT_WEIGHTS, DetectorUnavailable, SidewalkSegmenter,
                        VehicleDetector)
@@ -63,6 +67,9 @@ class App:
         self.lan = False
         self.https = False
         self.trust_proxy = False                  # benar bila server sendiri menjalankan tunnel (lihat access.client_ip)
+        self.proxy_header = "cf-connecting-ip"    # header tunnel yang memuat IP asli: Cloudflare, atau x-forwarded-for (Tailscale)
+        self.local_open = False                   # benar: peramban di laptop ini tidak perlu kunci (mode --tetap, yang berjalan tanpa terminal)
+        self.key_persistent = False               # benar: kunci tersimpan di berkas, jadi tidak berganti tiap server dijalankan ulang
         self._connect = {"mode": None, "state": "off", "url": None, "svg": None, "message": ""}
         self._connect_lock = threading.Lock()
         self.detector, self.sidewalk = detector, sidewalk
@@ -176,7 +183,12 @@ class Handler(BaseHTTPRequestHandler):
         super().end_headers()
 
     def _client_ip(self) -> str:
-        return access.client_ip(self.client_address[0], self.headers, self.app.trust_proxy)
+        return access.client_ip(self.client_address[0], self.headers, self.app.trust_proxy, self.app.proxy_header)
+
+    def _local_open(self) -> bool:
+        """Peramban di laptop server boleh masuk tanpa kunci bila mode ini mengizinkannya. Hanya sambungan lokal sungguhan
+        yang dihitung (access.is_center): lewat tunnel selalu ada header proxy dan nama host publik, jadi tidak lolos."""
+        return self.app.local_open and access.is_center(self.client_address[0], self.headers)
 
     def _who(self):
         """('pusat', None), ('perangkat', kamera miliknya), atau ('tamu', None) bila belum punya perangkat terdaftar."""
@@ -240,15 +252,19 @@ class Handler(BaseHTTPRequestHandler):
                     cookie += "; Secure"
                 self._extra.append(("Set-Cookie", cookie))
 
-            if not unlocked and not self._authorized() and path not in PUBLIC_PATHS:
+            if not unlocked and not self._authorized() and not self._local_open() and path not in PUBLIC_PATHS:
                 if path.startswith("/api/"):
                     return self._error(403, "tidak diizinkan: buka tautan berkunci dari terminal")
                 page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                         "<body style='background:#05060f;color:#f5f6ff;font:16px/1.5 system-ui;padding:2rem;max-width:34rem'>"
                         "<h2>Akses ditolak</h2>"
-                        "<p>Alamat ini tidak memuat kunci yang berlaku. Kunci berganti setiap server dijalankan ulang.</p>"
-                        "<p>Pindai kode QR yang baru di layar laptop (halaman <code>/hp</code>), atau buka tautan lengkap "
-                        "yang dicetak di terminal.</p>"
+                        "<p>Alamat ini tidak memuat kunci yang berlaku. "
+                        + ("Kunci hanya berganti bila pemilik meminta kunci baru atau menghapus folder data.</p>"
+                           "<p>Pindai ulang kode QR di layar laptop (halaman <code>/hp</code>).</p>"
+                           if self.app.key_persistent else
+                           "Kunci berganti setiap server dijalankan ulang.</p>"
+                           "<p>Pindai kode QR yang baru di layar laptop (halaman <code>/hp</code>), atau buka tautan lengkap "
+                           "yang dicetak di terminal.</p>") +
                         "<p>Bila membuka dari pratinjau pemindai, pindahkan ke Safari dengan alamat lengkap yang sama "
                         "(termasuk <code>?k=...</code>).</p>")
                 return self._send(403, page.encode(), "text/html; charset=utf-8")
@@ -524,6 +540,37 @@ def make_server(host: str, port: int, data_dir: str | Path, lan: bool = False,
     return server, app
 
 
+def _mulai_alamat_tetap(app: App, token: str, alamat_publik: str | None, open_browser: bool):
+    """Menyiapkan alamat tetap di latar (server sudah melayani laptop selama itu). Mengembalikan objek ber-`stop()`."""
+    app.set_connect(mode="tetap", state="memulai", message="Menyiapkan alamat tetap lewat Tailscale Funnel.")
+
+    def on_url(base: str) -> None:
+        url = f"{base}/?k={token}"
+        app.set_connect(state="siap", url=url, message="Siap. Alamat ini tetap; kode yang sama bisa dipakai lagi.")
+        _show_qr(url)
+        print("  Alamat tetap: tidak berganti saat server dijalankan ulang. Kode QR yang sama tetap berlaku.")
+        if open_browser:                              # halaman QR di laptop
+            webbrowser.open(f"http://localhost:{app.port}/hp")
+
+    def on_fail(message: str) -> None:
+        app.set_connect(state="gagal", message=message)
+        print(f"\n  Alamat tetap belum jadi: {message}\n  (server mencoba lagi sendiri tiap beberapa detik)\n")
+
+    if alamat_publik:                                 # pemilik sudah menyiapkan proxy sendiri; tidak ada yang dijalankan di sini
+        print(f"  HP     : memakai alamat publik yang diberikan ({alamat_publik}).")
+        on_url(alamat_publik)
+        return None
+    exe = tailscale.find_tailscale()
+    if exe is None:
+        message = f"Tailscale tidak ditemukan. Pasang dulu ({tailscale.INSTALL_HINT}), masuk dengan akun Anda, lalu jalankan ulang."
+        on_fail(message)
+        return None
+    print("  HP     : menyiapkan alamat tetap lewat Tailscale Funnel, tunggu beberapa detik...")
+    funnel = tailscale.Funnel(exe, app.port, on_url, on_fail)
+    funnel.start()
+    return funnel
+
+
 def _show_qr(url: str) -> None:
     """Cetak kode QR ke terminal. Terminal yang tidak bisa menampilkan blok Unicode tetap mendapat tautannya."""
     try:
@@ -538,18 +585,27 @@ def _show_qr(url: str) -> None:
 def serve(host: str = "127.0.0.1", port: int = 8000, data_dir: str | Path = "data", lan: bool = False,
           retention_days: int = 30, https: bool = False, weights: str = DEFAULT_WEIGHTS,
           sidewalk_weights: str | Path | None = DEFAULT_SIDEWALK, device: str | None = None,
-          hp: bool = False, open_browser: bool = False, max_devices: int = DEFAULT_MAX_DEVICES) -> None:
+          hp: bool = False, open_browser: bool = False, max_devices: int = DEFAULT_MAX_DEVICES,
+          tetap: bool = False, alamat_publik: str | None = None, kunci_baru: bool = False) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
+    if tetap:
+        hp = lan = https = False                      # alamat tetap berdiri sendiri: server hanya di laptop, HTTPS dari Tailscale
     exe = tunnel.find_cloudflared() if hp else None
-    mode = ("tunnel" if exe else "lan") if hp else None
+    mode = "tetap" if tetap else (("tunnel" if exe else "lan") if hp else None)
     if mode == "tunnel":
         https = False                                 # Cloudflare yang memegang HTTPS; cloudflared bicara HTTP ke server ini
     elif mode == "lan":
         https = True                                  # tanpa tunnel: HTTPS lokal agar kamera HP boleh menyala
     lan = lan or https                                # HTTPS dipakai agar HP bisa membuka kamera, jadi harus terjangkau dari LAN
-    token = secrets.token_urlsafe(12) if (lan or mode == "tunnel") else None
+    if mode == "tetap":
+        # Kunci disimpan: alamat dan kode QR tidak berganti saat server dijalankan ulang (laptop menyala ulang, listrik mati).
+        token = access.load_or_create_key(Path(data_dir) / access.KEY_FILE, replace=kunci_baru)
+    else:
+        token = secrets.token_urlsafe(12) if (lan or mode == "tunnel") else None
     if lan:
         host = "0.0.0.0"
+    elif mode == "tetap":
+        host = "127.0.0.1"                            # hanya proses Tailscale di laptop ini yang meneruskan lalu lintas ke sini
     ip = lan_ip()
     try:
         server, app = make_server(host, port, data_dir, lan=lan, token=token, retention_days=retention_days,
@@ -557,14 +613,28 @@ def serve(host: str = "127.0.0.1", port: int = 8000, data_dir: str | Path = "dat
                                   sidewalk_weights=sidewalk_weights, device=device, max_devices=max_devices)
     except tls.TlsUnavailable as e:
         raise SystemExit(str(e))
-    app.trust_proxy = mode == "tunnel"                # IP asli HP ada di header Cloudflare (hanya dari loopback)
+    app.trust_proxy = mode in ("tunnel", "tetap")     # IP asli HP ada di header tunnel (hanya dari loopback)
+    if mode == "tetap":
+        app.proxy_header = "x-forwarded-for"          # header yang dipasang Tailscale Funnel
+        # Laptop server dibuka tanpa kunci (tak ada terminal yang menampilkan tautannya), tetapi hanya bila proxy-nya Tailscale
+        # Funnel, yang meneruskan Host asli dan menambahkan header X-Forwarded-*. Proxy buatan sendiri (--alamat-publik) bisa
+        # menulis ulang Host menjadi localhost dan membuang header, lalu semua orang tampak seperti laptop: untuk itu kunci tetap wajib.
+        app.local_open = alamat_publik is None
+        app.key_persistent = True
     scheme = "https" if https else "http"
     bar = "=" * 62
     print(f"\n{bar}\n  SIDEWALK SENTINEL v{__version__}\n{bar}")
     page = "hp" if mode == "tunnel" else ""
-    print(f"  Laptop : {scheme}://localhost:{app.port}/{page}" + (f"?k={token}" if token else ""))
+    if mode == "tetap" and app.local_open:
+        print(f"  Laptop : http://localhost:{app.port}/  (tanpa kunci, hanya terbuka dari laptop ini)")
+    elif mode == "tetap":
+        print(f"  Laptop : http://localhost:{app.port}/?k={token}  (alamat publik buatan sendiri: laptop pun memakai kunci)")
+    else:
+        print(f"  Laptop : {scheme}://localhost:{app.port}/{page}" + (f"?k={token}" if token else ""))
     tun, opener = None, None
-    if mode == "tunnel":
+    if mode == "tetap":
+        tun = _mulai_alamat_tetap(app, token, alamat_publik, open_browser)
+    elif mode == "tunnel":
         print("  HP     : membuat tunnel Cloudflare, tunggu beberapa detik...")
         print("           (server hanya terbuka di laptop ini; HP masuk lewat tunnel dengan tautan berkunci)")
         app.set_connect(mode="tunnel", state="memulai", message="Membuat tunnel Cloudflare, tunggu beberapa detik.")
